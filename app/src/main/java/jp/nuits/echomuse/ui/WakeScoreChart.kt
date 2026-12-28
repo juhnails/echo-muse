@@ -19,9 +19,9 @@ internal class WakeScoreChart(context: Context) : View(context) {
     private var threshold = 0f
 
     fun show(means: List<Float>, cutoff: Int) {
-        if (means == scores && threshold == cutoff / 100f) return
+        if (means == scores && threshold == cutoff / 1000f) return
         scores = means
-        threshold = cutoff / 100f
+        threshold = cutoff / 1000f
         invalidate()
     }
 
@@ -34,7 +34,7 @@ internal class WakeScoreChart(context: Context) : View(context) {
         val bottom = height - 5f
         val right = width - 5f
         val peak = scores.maxOrNull() ?: 0f
-        val scale = (bottom - top) / maxOf(0.30f, peak)
+        val scale = (bottom - top) / maxOf(0.02f, threshold * 1.1f, peak)
         fun y(value: Float) = bottom - scale * value
         fun x(index: Int) = 5f + index * (right - 5f) / (scores.size - 1).coerceAtLeast(1)
 

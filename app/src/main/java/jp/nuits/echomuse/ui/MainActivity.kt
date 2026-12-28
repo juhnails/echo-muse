@@ -4,6 +4,7 @@ import android.Manifest
 import jp.nuits.echomuse.R
 import android.app.Activity
 import android.app.AlertDialog
+import jp.nuits.echomuse.service.suggestion
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -982,6 +983,29 @@ class MainActivity : Activity() {
         private val secondary = 0xFFDFE9FF.toInt()
         private val amber = 0xFFFFCF87.toInt()
         private var draft = WakeTest.DEFAULT
+        private var word = ""
+        private val selectors = listOf("", "eco", "muse").associateWith { key ->
+            button(if (key.isEmpty()) "Hey Muse" else key.replaceFirstChar { it.uppercase() }) {
+                word = key
+                render(EchoMuseRuntime.state.value)
+            }
+        }
+        private val offline = settingsPanel()
+        private val localTitle = label("", 28, true)
+        private val localStatus = label("", 21, true)
+        private val localHint = label("", 18)
+        private val guidance = settingsPanel()
+        private val meter = label("", 20, true)
+        private lateinit var standardResults: FrameLayout
+        private lateinit var standardOptions: FrameLayout
+        private var gain = 1
+        private val boost = button("", 18) {
+            gain = gain % 4 + 1
+            render(EchoMuseRuntime.state.value)
+        }
+        private val suggest = button("", 18) {
+            EchoMuseRuntime.state.value.wakeTest?.suggestion()?.let { changeTo(it) }
+        }
         private val status = label("", 25, true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -994,13 +1018,25 @@ class MainActivity : Activity() {
         private val raw = caption(Gravity.END)
         private val current = label("", 26, true)
         private val note = caption()
-        private val save = button(getString(R.string.tune_save)) { EchoMuseRuntime.endWakeTuning(draft) }
-        private val test = button("") { EchoMuseRuntime.startWakeTest(draft) }
+        private val save = button("Salvar") {
+            if (word.isNotEmpty()) {
+                EchoMuseRuntime.endWakeTuning(draft, gain, word)
+            } else if (draft < 100 || gain > 1) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Sensibilidade experimental")
+                    .setMessage("Ruídos podem iniciar chamadas e enviar áudio. Salvar limite " +
+                        formatThreshold(draft) + " e ganho " + gain + "×?")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Salvar") { _, _ -> EchoMuseRuntime.endWakeTuning(draft, gain, word) }
+                    .show()
+            } else EchoMuseRuntime.endWakeTuning(draft, gain, word)
+        }
+        private val test = button("") { EchoMuseRuntime.startWakeTest(draft, gain, word) }
         private val choices = presets.mapValues { (cutoff, title) ->
             button(getString(title)) { changeTo(cutoff) }
         }
-        private val decrease = button("−", 30) { changeTo(draft - 1) }
-        private val increase = button("+", 30) { changeTo(draft + 1) }
+        private val decrease = button("−", 30) { changeTo(draft - if (draft > 50) 10 else 5) }
+        private val increase = button("+", 30) { changeTo(draft + if (draft >= 50) 10 else 5) }
 
         private fun caption(align: Int = Gravity.START) = label("", 17).apply {
             gravity = align or Gravity.CENTER_VERTICAL
@@ -1020,9 +1056,10 @@ class MainActivity : Activity() {
             place(roundButton(R.drawable.ic_back, getString(R.string.tune_back)) {
                 EchoMuseRuntime.endWakeTuning()
             }.apply { background = roundedBg(0xFF314161.toInt(), 27f) }, 40, 11, 54, 54)
-            place(label(getString(R.string.tune_title), 30, true).apply {
+            place(label("Ativação", 28, true).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            }, 112, 8, 650, 60)
+            }, 112, 8, 186, 60)
+            selectors.values.forEachIndexed { i, v -> place(v, 300 + 156 * i, 12, 144, 52) }
             save.selectOption(true)
             place(save, 808, 12, 112, 52)
 
@@ -1038,6 +1075,7 @@ class MainActivity : Activity() {
             })
 
             val results = settingsPanel()
+            standardResults = results
             place(results, 408, 76, 532, 236)
             results.place(caption().apply {
                 text = getString(R.string.tune_score)
@@ -1052,6 +1090,7 @@ class MainActivity : Activity() {
             results.place(raw, 300, 189, 212, 36)
 
             val adjustment = settingsPanel()
+            standardOptions = adjustment
             place(adjustment, 20, 324, 920, 136)
             adjustment.place(label(getString(R.string.tune_sensitivity), 22, true).apply {
                 setTextColor(mint)
@@ -1067,7 +1106,18 @@ class MainActivity : Activity() {
             adjustment.place(decrease, 684, 18, 56, 56)
             adjustment.place(current, 740, 18, 104, 56)
             adjustment.place(increase, 844, 18, 56, 56)
-            adjustment.place(note, 20, 82, 880, 44)
+            adjustment.place(boost, 20, 81, 160, 44)
+            adjustment.place(suggest, 192, 81, 208, 44)
+            adjustment.place(note, 414, 81, 494, 44)
+            place(offline, 408, 76, 532, 236)
+            localTitle.setTextColor(mint)
+            offline.place(localTitle, 12, 18, 508, 50)
+            offline.place(localStatus, 12, 78, 508, 54)
+            offline.place(localHint, 18, 138, 496, 76)
+            place(guidance, 20, 324, 920, 136)
+            meter.setTextColor(mint)
+            guidance.place(meter, 12, 8, 896, 54)
+            guidance.place(label("Após salvar, a palavra sozinha pode iniciar uma chamada e enviar áudio.", 18), 12, 66, 896, 54)
         }
 
         private fun TextView.enable(enabled: Boolean) {
@@ -1076,20 +1126,60 @@ class MainActivity : Activity() {
         }
 
         private fun changeTo(cutoff: Int) {
-            draft = cutoff
+            draft = cutoff.coerceIn(5, 300)
             render(EchoMuseRuntime.state.value)
         }
 
         fun render(st: EchoMuseUiState) {
             if (visibility != View.VISIBLE) {
+                word = st.localWord
                 draft = st.wakeThreshold
+                gain = st.wakeGain
                 visibility = View.VISIBLE
             }
-            val trial = st.wakeTest
+            val trial = st.wakeTest?.takeIf { it.word == word }
             val running = trial?.running == true
+            selectors.forEach { (key, b) -> b.enable(!running); b.selectOption(key == word) }
+            val local = word.isNotEmpty()
+            standardResults.visibility = if (local) View.GONE else View.VISIBLE
+            standardOptions.visibility = standardResults.visibility
+            offline.visibility = if (local) View.VISIBLE else View.GONE
+            guidance.visibility = offline.visibility
+            if (local) {
+                val title = word.replaceFirstChar { it.uppercase() }
+                val hits = trial?.means?.count { it > 0f } ?: 0
+                val loading = running && !st.localReady
+                localTitle.text = "Português • " + title
+                localStatus.text = when {
+                    st.localFailed -> "Detector indisponível"
+                    loading -> "Carregando modelo…"
+                    running -> "Restam " + (10 - st.tuneFrames / 25) + " s"
+                    trial?.failed == true -> "Verifique o microfone"
+                    trial == null -> "Teste local sem chamada"
+                    else -> "Detecções: " + hits
+                }
+                localHint.text = "Fale só a palavra, faça uma pausa e aguarde. Não é preciso dizer Hey."
+                val step = when { st.tuneFrames < 50 -> 0; st.tuneFrames < 117 -> 1; st.tuneFrames < 184 -> 2; else -> 3 }
+                status.text = when {
+                    !running -> if (hits > 0) "Detectado" else "Teste sua voz"
+                    loading -> "Aguarde"
+                    step == 0 -> "Silêncio"
+                    else -> "Diga " + title + "   " + step + "/3"
+                }
+                status.setTextColor(mint)
+                status.setCompoundDrawables(null,null,null,null)
+                hint.text = "2 s em silêncio. Depois fale uma vez a cada aviso."
+                meter.text = if (running && !loading) "Microfone  " +
+                    (20 * kotlin.math.log10(st.tunePeak.coerceAtLeast(1) / 32768.0)).toInt() +
+                    " dBFS" else "Vosk • Ganho automático até 16× • Sem gravar a voz"
+                test.text = if (running) "Testando…" else "Testar 10 s"
+                test.enable(!running)
+                save.enable(!running && !st.localFailed)
+                return
+            }
             val failed = trial?.failed == true
             val result = trial?.takeUnless { running || failed }
-            val changed = result != null && result.threshold != draft
+            val changed = result != null && (result.threshold != draft || result.gain != gain)
             val color = if (failed || result?.detected == false) amber else mint
             status.setTextColor(color)
             status.setText(when {
@@ -1132,7 +1222,29 @@ class MainActivity : Activity() {
             val sensitive = draft < WakeTest.HIGH
             note.setTextColor(if (sensitive) amber else secondary)
             note.icon(R.drawable.ic_info, 22, if (sensitive) amber else secondary)
-            note.setText(if (sensitive) R.string.tune_warning else R.string.tune_note)
+            val proposed = result?.takeIf { it.gain == gain }?.suggestion()
+            boost.text = "Ganho " + gain + "×"
+            boost.enable(!running)
+            suggest.text = proposed?.let { "Usar " + formatThreshold(it) } ?: "Sem sugestão"
+            suggest.enable(proposed != null)
+            test.text = if (running) "Medindo…" else "Testar 10 s"
+            val f = st.tuneFrames
+            if (running) {
+                val step = when { f < 50 -> 0; f < 117 -> 1; f < 184 -> 2; else -> 3 }
+                status.text = if (step == 0) "Silêncio" else "Diga Hey Muse  " + step + "/3"
+                hint.text = "Restam " + (10 - f / 25) + " s • Sem chamada"
+                val db = (20 * kotlin.math.log10(st.tunePeak.coerceAtLeast(1) / 32768.0)).toInt()
+                note.text = "Microfone: " + db + " dBFS" +
+                    if (st.tunePeak * gain >= 32768) " • Reduza o ganho" else ""
+            } else {
+                if (!failed) hint.text = when {
+                    changed -> "Teste o novo ajuste antes de salvar."
+                    result == null -> "2 s em silêncio. Depois fale uma vez a cada aviso."
+                    proposed == null -> "Voz e ruído pouco distintos. Repita."
+                    else -> "Sugestão baseada em 3 tentativas."
+                }
+                note.text = if (sensitive || gain > 1) "Atenção a ativações acidentais" else "Ganho aplicado só ao detector"
+            }
         }
     }
 
@@ -1542,7 +1654,7 @@ class MainActivity : Activity() {
         background = if (selected) roundedBg(mint, 24f) else settingsButtonBackground()
     }
 
-    private fun formatThreshold(value: Int) = String.format(Locale.ROOT, "%.2f", value / 100f)
+    private fun formatThreshold(value: Int) = String.format(Locale.ROOT, "%.3f", value / 1000f)
 
     private fun renderSettings(st: EchoMuseUiState) {
         settingsList.visibility = if (st.wakeTuning) View.GONE else View.VISIBLE
@@ -1561,7 +1673,7 @@ class MainActivity : Activity() {
         wakeSwitch.isChecked = st.wakeWordEnabled
         sensitivityRow.isEnabled = st.wakeWordEnabled
         sensitivityRow.alpha = if (st.wakeWordEnabled) 1f else 0.45f
-        sensitivityValue.text = presets[st.wakeThreshold]?.let { getString(it) }
+        sensitivityValue.text = if (st.localWord.isNotEmpty()) st.localWord.replaceFirstChar { it.uppercase() } else presets[st.wakeThreshold]?.let { getString(it) }
             ?: getString(R.string.settings_sensitivity_custom, formatThreshold(st.wakeThreshold))
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
@@ -1696,3 +1808,4 @@ class MainActivity : Activity() {
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 }
+

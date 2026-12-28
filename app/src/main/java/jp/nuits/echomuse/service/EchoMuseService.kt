@@ -229,9 +229,9 @@ object EchoMuseRuntime {
     private val wakeCalls = WakeCallGuard()
 
     private val capture = AudioCaptureLoop(
-        scope, _state, preRollBuffer, wakeCalls, { isCallActive },
+        scope, _state, preRollBuffer, wakeCalls, { appContext }, { isCallActive },
         { closingCallJob?.isCompleted != false && !pendingEndCalls.paused },
-        { generation -> startVoiceCall(wakeGeneration = generation) },
+        { generation -> WakeStats.call = if (startVoiceCall(wakeGeneration = generation)) "started" else "blocked" },
     ) {
         hangupCall("input_overflow")
         _state.update {
@@ -270,9 +270,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         synchronized(this) {
             if (appContext == null) {
                 appContext = ctx
-                val threshold = ctx.getSharedPreferences("wake", Context.MODE_PRIVATE)
-                    .getInt("threshold", WakeTest.DEFAULT)
-                _state.update { it.copy(wakeThreshold = threshold) }
+                val prefs = ctx.getSharedPreferences("wake", Context.MODE_PRIVATE)
+                val threshold = prefs.getInt("milli", prefs.getInt("threshold", 22) * 10)
+                _state.update { it.copy(wakeThreshold = threshold.coerceIn(5,300),
+                    wakeWordEnabled = prefs.getBoolean("enabled", true), localWord = prefs.getString("word", "").orEmpty(),
+                    wakeGain = prefs.getInt("gain", 1).coerceIn(1,4)) }
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
                 store = GadgetStateStore(dir)
@@ -444,6 +446,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
+        appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)?.edit()?.putBoolean("enabled", enabled)?.apply()
         if (enabled) pendingEndCalls.resumeListening()
         val stop = synchronized(callLock) {
             _state.update {
@@ -467,28 +470,29 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         true
     }
 
-    fun startWakeTest(threshold: Int) {
-        val request = WakeTest(threshold)
+    fun startWakeTest(threshold: Int, gain: Int = 1, word: String = "") {
+        val request = WakeTest(threshold, gain, word)
         synchronized(callLock) {
             if (!_state.value.wakeTuning || _state.value.wakeTest?.running == true) return
-            _state.update { it.copy(wakeTest = request) }
+            _state.update { it.copy(wakeTest = request, tuneFrames = 0, tunePeak = 0) }
         }
         // A stalled or unavailable microphone must not leave the screen waiting forever.
         scope.launch {
-            delay(5000L)
+            delay(if (word.isEmpty()) 14000L else 30000L)
             _state.update { it.finishWakeTest(request, request.copy(running = false, failed = true)) }
         }
     }
 
-    fun endWakeTuning(threshold: Int? = null) {
+    fun endWakeTuning(threshold: Int? = null, gain: Int? = null, word: String? = null) {
         synchronized(callLock) {
             if (!_state.value.wakeTuning) return
             if (threshold != null) {
                 appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)
-                    ?.edit()?.putInt("threshold", threshold)?.apply()
+                    ?.edit()?.putInt("milli", threshold)?.putInt("gain", gain ?: _state.value.wakeGain)
+                    ?.putString("word", word ?: _state.value.localWord)?.apply()
             }
             _state.update {
-                it.copy(wakeTuning = false, wakeTest = null, wakeThreshold = threshold ?: it.wakeThreshold)
+                it.copy(wakeTuning = false, wakeTest = null, localWord = word ?: it.localWord, wakeThreshold = threshold ?: it.wakeThreshold, wakeGain = gain ?: it.wakeGain, tuneFrames = 0, tunePeak = 0)
             }
             wakeCalls.reset()
         }
@@ -1766,6 +1770,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
 class EchoMuseService : Service() {
     override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>) {
+        val s = EchoMuseRuntime.state.value
+        if ("meter30" in args) WakeStats.startMeter()
+        writer.println(WakeStats.report())
+        writer.println(WakeStats.snapshot() + " listening=" + s.wakeListeningActive + " ready=" + s.localReady +
+            " muted=" + s.hardwareMicMuted + " stage=" + s.effectiveStage + " suspended=" + (s.suspendedVmId != null))
         CallDiagnostics.snapshot().forEach { writer.println(it) }
     }
 
@@ -1921,3 +1930,4 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 }
+

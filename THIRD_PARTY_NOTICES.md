@@ -158,3 +158,17 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **Gson** (`com.google.code.gson:gson`, transitive via `muse-gadget-android:core`) — Apache License 2.0
 - **OkHttp** (`com.squareup.okhttp3:okhttp`, transitive via `muse-gadget-android:core`) — Apache License 2.0
 - **Bouncy Castle Provider** (`org.bouncycastle:bcprov-jdk18on`, transitive via `muse-gadget-android:core`) — MIT License
+
+---
+
+## Vosk Android and Portuguese model
+
+- **Components**: `com.alphacephei:vosk-android:0.3.75` and the
+  `vosk-model-small-pt-0.3` speech model, used for the local "eco"/"muse"
+  wake word.
+- **License**: Apache License 2.0
+
+## JNA
+
+- **Component**: `net.java.dev.jna:jna:5.18.1`, used by Vosk Android.
+- **License**: LGPL 2.1 or Apache License 2.0
