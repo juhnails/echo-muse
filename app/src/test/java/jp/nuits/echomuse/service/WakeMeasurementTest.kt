@@ -4,22 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WakeMeasurementTest {
-    @Test fun threeSecondsIncludeTheTriggerFrameAndKeepRawAndMeanPeaksSeparate() {
+    @Test fun tenSecondsIncludeTheTriggerFrameAndKeepRawAndMeanPeaksSeparate() {
         val test = WakeMeasurement(WakeTest(10))
-        repeat(74) { assertFalse(test.append(if (it == 8) 0.11f else 0f, it == 8)) }
+        repeat(249) { assertFalse(test.append(if (it == 8) 0.11f else 0f, it == 8)) }
         assertTrue(test.append(0.01f, false))
         val result = test.result(0.266f)
         assertFalse(result.running)
         assertTrue(result.detected)
         assertEquals(0.11f, result.peakMean, 0f)
         assertEquals(0.266f, result.peakScore, 0f)
-        assertEquals(75, result.means.size)
+        assertEquals(250, result.means.size)
     }
 
     @Test fun belowThresholdMeasurementsSurviveAndStaleCompletionsAreIgnored() {
         val request = WakeTest(WakeTest.HIGH)
         val test = WakeMeasurement(request)
-        repeat(75) { test.append(0.11f, false) }
+        repeat(250) { test.append(0.11f, false) }
         val miss = test.result(0.266f)
         val state = EchoMuseUiState(wakeTuning = true, wakeTest = request)
         val done = state.finishWakeTest(request, miss)

@@ -19,9 +19,9 @@ internal class WakeScoreChart(context: Context) : View(context) {
     private var threshold = 0f
 
     fun show(means: List<Float>, cutoff: Int) {
-        if (means == scores && threshold == cutoff / 100f) return
+        if (means == scores && threshold == cutoff / 1000f) return
         scores = means
-        threshold = cutoff / 100f
+        threshold = cutoff / 1000f
         invalidate()
     }
 

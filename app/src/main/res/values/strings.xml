@@ -107,10 +107,10 @@
     <string name="settings_row_call_mode">Call mode</string>
     <string name="settings_mode_voice">Voice</string>
     <string name="settings_mode_video">Video</string>
-    <string name="settings_row_wake">Wake by voice</string>
-    <string name="settings_row_sensitivity">Adjust sensitivity</string>
+    <string name="settings_row_wake">Ativar por voz</string>
+    <string name="settings_row_sensitivity">Palavra e sensibilidade</string>
     <string name="settings_group_chat">Conversation</string>
-    <string name="settings_group_wake">Hey Muse</string>
+    <string name="settings_group_wake">Ativação</string>
     <string name="settings_group_link">Connection</string>
     <string name="settings_sensitivity_custom">Custom %1$s</string>
     <string name="tune_title">Hey Muse sensitivity</string>
