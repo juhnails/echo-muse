@@ -28,15 +28,16 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
           expected="2D:2A:3B:A0:11:72:76:5D:93:01:8F:25:CF:FB:B6:77:78:5B:AD:D3:2A:0A:B1:99:0B:6E:A1:EC:D6:33:EF:4D"
-          actual="$("$JAVA_HOME/bin/keytool" -list -v \
-            -keystore "$HOME/.android/debug.keystore" \
-            -alias androiddebugkey -storepass android \
-            | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1)"
-          echo "Keystore certificate SHA-256: $actual"
-          if [ "$actual" != "$expected" ]; then
-            echo "Certificate does not match the Echo Muse app installed on the Echo" >&2
+          "$JAVA_HOME/bin/keytool" -list -v \
+            -keystore "$HOME/.android/debug.keystore" -storepass android \
+            | grep -E '^(Alias name|Owner|.*SHA256:)' || true
+          if ! "$JAVA_HOME/bin/keytool" -list -v \
+            -keystore "$HOME/.android/debug.keystore" -storepass android \
+            | grep -q "SHA256: $expected"; then
+            echo "No alias in this keystore matches the Echo Muse app installed on the Echo" >&2
             exit 1
           fi
+          echo "Matching certificate found in keystore"
       - name: Check and install Android SDK
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
