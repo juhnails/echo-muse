@@ -12,8 +12,8 @@ android {
         applicationId = "jp.nuits.echomuse"
         minSdk = 30
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 7
+        versionName = "0.3.4"
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
     }
 

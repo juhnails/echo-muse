@@ -984,7 +984,7 @@ class MainActivity : Activity() {
         private val amber = 0xFFFFCF87.toInt()
         private var draft = WakeTest.DEFAULT
         private var word = ""
-        private val selectors = listOf("", "eco", "muse").associateWith { key ->
+        private val selectors = listOf("", "eco", "muse", "alexa").associateWith { key ->
             button(if (key.isEmpty()) "Hey Muse" else key.replaceFirstChar { it.uppercase() }) {
                 word = key
                 render(EchoMuseRuntime.state.value)
@@ -1059,7 +1059,7 @@ class MainActivity : Activity() {
             place(label("Ativação", 28, true).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }, 112, 8, 186, 60)
-            selectors.values.forEachIndexed { i, v -> place(v, 300 + 156 * i, 12, 144, 52) }
+            selectors.values.forEachIndexed { i, v -> place(v, 210 + 140 * i, 12, 132, 52) }
             save.selectOption(true)
             place(save, 808, 12, 112, 52)
 
@@ -1158,7 +1158,11 @@ class MainActivity : Activity() {
                     trial == null -> "Teste local sem chamada"
                     else -> "Detecções: " + hits
                 }
-                localHint.text = if (word == "eco") "Diga Olá Eco, Ei Eco ou Eco. Faça uma pausa." else "Diga Muse e faça uma pausa."
+                localHint.text = when (word) {
+                    "eco" -> "Diga Olá Eco, Ei Eco ou Eco. Faça uma pausa."
+                    "alexa" -> "Diga Alexa e faça uma pausa."
+                    else -> "Diga Muse e faça uma pausa."
+                }
                 val step = when { st.tuneFrames < 50 -> 0; st.tuneFrames < 117 -> 1; st.tuneFrames < 184 -> 2; else -> 3 }
                 status.text = when {
                     !running -> if (hits > 0) "Detectado" else "Teste sua voz"
@@ -1171,7 +1175,7 @@ class MainActivity : Activity() {
                 hint.text = "2 s em silêncio. Depois fale uma vez a cada aviso."
                 meter.text = if (running && !loading) "Microfone  " +
                     (20 * kotlin.math.log10(st.tunePeak.coerceAtLeast(1) / 32768.0)).toInt() +
-                    " dBFS" else "Vosk • Ganho automático até 16× • Sem gravar a voz"
+                    " dBFS" else "Vosk • Ganho automático até 32× • Sem gravar a voz"
                 test.text = if (running) "Testando…" else "Testar 10 s"
                 test.enable(!running)
                 save.enable(!running && !st.localFailed)

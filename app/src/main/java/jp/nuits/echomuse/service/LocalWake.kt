@@ -58,6 +58,9 @@ internal object WakeStats {
 private fun matchesTarget(text: String, target: String): Boolean = when (target) {
     "eco" -> text == "eco" || text == "echo" || text == "ei eco" || text == "olá eco"
     "muse" -> text == "muse"
+    // "Alexa" is not in the PT vocabulary; the model hears it as "alex"
+    // (sometimes "alan alex"). Accept those spellings for the alexa target.
+    "alexa" -> text == "alexa" || text == "alex" || text == "alan alex"
     else -> false
 }
 
@@ -103,7 +106,7 @@ internal class LocalWake(private val context: Context, scope: CoroutineScope) {
     private val worker = scope.launch(Dispatchers.IO) {
         try {
             Model(unpack(context).absolutePath).use { model ->
-                val words = "eco muse echo ei olá erro é eu o ele aqui oi quero que esse e um você como me muito tudo bem café isso hoje tempo está vai sim não pensar agora casa então para por bom dia gente parece sabe chegar será consegue música televisão luz dá uma dois se faz falar sou mais pode até com tá era tem ela quando qual já [unk]"
+                val words = "eco muse echo ei olá alexa alex alan erro é eu o ele aqui oi quero que esse e um você como me muito tudo bem café isso hoje tempo está vai sim não pensar agora casa então para por bom dia gente parece sabe chegar será consegue música televisão luz dá uma dois se faz falar sou mais pode até com tá era tem ela quando qual já [unk]"
                 Recognizer(model, 16000f, org.json.JSONArray(words.split(" ")).toString()).use { rec ->
                     rec.setWords(true)
                     // Optional local fixture, never connected to the call handler.
@@ -213,8 +216,18 @@ internal class LocalInputGain {
     fun apply(samples: ShortArray, n: Int): Int {
         val peak = detectorLevel(samples, n, 1)
         envelope = maxOf(peak, envelope * 98 / 100)
-        factor = (24576 / maxOf(1, envelope)).coerceIn(1,16)
-        if (factor > 1) detectorLevel(samples, n, factor)
+        // The cronos microphone delivers peaks around 750/32768 even under
+        // 1 m, so 16x still left speech near -9 dBFS. Allow up to 32x and
+        // soft-compress above 24576 instead of hard-clipping loud peaks.
+        factor = (24576 / maxOf(1, envelope)).coerceIn(1,32)
+        if (factor > 1) {
+            for (i in 0 until n) {
+                val v = samples[i].toInt() * factor
+                val a = kotlin.math.abs(v)
+                samples[i] = if (a <= 24576) v.toShort()
+                    else (kotlin.math.sign(v.toDouble()) * (24576 + (a - 24576) / 4).coerceAtMost(32767)).toInt().toShort()
+            }
+        }
         return peak
     }
 }

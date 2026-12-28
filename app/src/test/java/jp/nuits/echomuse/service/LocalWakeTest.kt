@@ -27,7 +27,7 @@ class LocalInputGainTest {
         val g = LocalInputGain()
         val a = shortArrayOf(-463, 463, 0)
         assertEquals(463,g.apply(a,3))
-        assertArrayEquals(shortArrayOf(-7408,7408,0),a)
+        assertArrayEquals(shortArrayOf(-14816,14816,0),a)
         val b = shortArrayOf(-32768,32767)
         g.apply(b,2)
         assertArrayEquals(shortArrayOf(-32768,32767),b)
@@ -67,5 +67,34 @@ class LocalWakeRegressionTest {
         assertArrayEquals(expected, pieces.toShortArray())
         assertTrue(expected.drop(64).max() > 9500)
         assertTrue(Downsample24To16().process(tone(10000)).drop(64).max() < 100)
+    }
+}
+
+class AlexaWakeTest {
+    @Test fun alexaSpellingsAccepted() {
+        fun json(text: String, vararg words: String): String {
+            val result = words.mapIndexed { i, w ->
+                """{"word":"$w","conf":0.9,"start":${i * 0.3},"end":${i * 0.3 + 0.3}}"""
+            }.joinToString(",")
+            return """{"text":"$text","result":[$result]}"""
+        }
+        assertTrue(acceptsLocal(json("alex", "alex"), "alexa"))
+        assertTrue(acceptsLocal(json("alan alex", "alan", "alex"), "alexa"))
+        assertTrue(acceptsLocal(json("alexa", "alexa"), "alexa"))
+        assertFalse(acceptsLocal(json("alan", "alan"), "alexa"))
+        assertFalse(acceptsLocal(json("alex", "alex"), "eco"))
+        val partial = StablePartial()
+        assertFalse(partial.accept("alex", "alexa"))
+        assertTrue(partial.accept("alex", "alexa"))
+    }
+    @Test fun gainSoftCompressesInsteadOfClipping() {
+        val g = LocalInputGain()
+        val quiet = shortArrayOf(463, -463)
+        g.apply(quiet, 2)
+        assertEquals(32, g.factor)
+        val loud = shortArrayOf(2000, -2000)
+        g.apply(loud, 2)
+        assertTrue(loud[0] in 24577..32767)
+        assertEquals(-loud[0].toInt(), loud[1].toInt())
     }
 }
