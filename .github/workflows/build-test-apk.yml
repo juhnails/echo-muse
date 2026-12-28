@@ -2,12 +2,14 @@ name: Build Echo Muse APK
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/build-test-apk.yml'
 permissions:
   contents: read
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -16,28 +18,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Restore signing keystore and verify certificate
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ECHO_MUSE_DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Secret ECHO_MUSE_DEBUG_KEYSTORE_BASE64 is missing" >&2
-            exit 1
-          fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          expected="2D:2A:3B:A0:11:72:76:5D:93:01:8F:25:CF:FB:B6:77:78:5B:AD:D3:2A:0A:B1:99:0B:6E:A1:EC:D6:33:EF:4D"
-          "$JAVA_HOME/bin/keytool" -list -v \
-            -keystore "$HOME/.android/debug.keystore" -storepass android \
-            | grep -E '^(Alias name|Owner|.*SHA256:)' || true
-          if ! "$JAVA_HOME/bin/keytool" -list -v \
-            -keystore "$HOME/.android/debug.keystore" -storepass android \
-            | grep -q "SHA256: $expected"; then
-            echo "No alias in this keystore matches the Echo Muse app installed on the Echo" >&2
-            exit 1
-          fi
-          echo "Matching certificate found in keystore"
       - name: Check and install Android SDK
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -49,13 +29,45 @@ jobs:
           fi
       - name: Build debug APK
         run: bash ./gradlew --no-daemon :app:assembleDebug
-      - name: Verify APK signature
-        run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk | tee /tmp/apksigner.txt
-          grep -qi "Signer #1 certificate SHA-256 digest: 2d2a3ba01172765d93018f25cffbb677785badd32a0ab1990b6ea1ecd633ef4d" /tmp/apksigner.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Echo-Muse-test-APK
+          name: Echo-Muse-unsigned-input
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Echo-Muse-unsigned-input
+      - name: Sign and verify with Echo Muse Local
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ECHO_MUSE_SIGNING_P12 }}
+          SIGN_PASSWORD: ${{ secrets.ECHO_MUSE_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE:?Missing signing store}" "${SIGN_PASSWORD:?Missing signing password}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/echo-muse.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          unset KEYSTORE
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-type PKCS12 --ks-key-alias echomuse \
+            --ks-pass env:SIGN_PASSWORD --v4-signing-enabled false --out EchoMuse.apk app-debug.apk
+          unset SIGN_PASSWORD
+          "$signer" verify --min-sdk-version 30 --max-sdk-version 30 --print-certs EchoMuse.apk > "$RUNNER_TEMP/certificate"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 2d2a3ba01172765d93018f25cffbb677785badd32a0ab1990b6ea1ecd633ef4d' "$RUNNER_TEMP/certificate"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Echo-Muse-signed-APK
+          path: EchoMuse.apk
           if-no-files-found: error
           retention-days: 3
+
