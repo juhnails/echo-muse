@@ -11,6 +11,7 @@ class AppLauncherTest {
         AppLauncher.AppEntry("YouTube", "com.google.android.youtube.tv"),
         AppLauncher.AppEntry("Configurações", "com.android.settings"),
         AppLauncher.AppEntry("Spotify Kids", "com.spotify.kids"),
+        AppLauncher.AppEntry("SmartTube", "org.smarttube.stable"),
     )
 
     @Test fun resolveByNameAndPackage() {
@@ -40,6 +41,28 @@ class AppLauncherTest {
         val found = AppLauncher.resolve(later, "Netflix")
         assertTrue(found is AppLauncher.Resolution.Found)
         assertEquals("com.netflix.ninja", (found as AppLauncher.Resolution.Found).entry.packageName)
+    }
+
+    @Test fun youtubeAliasPrefersSmartTube() {
+        // Official YouTube is broken without Google services; "YouTube"
+        // must open SmartTube even though the official app is installed.
+        for (query in listOf("YouTube", "youtube", "ligar YouTube", "abre o YouTube", "liga youtube")) {
+            val found = AppLauncher.resolve(apps, query)
+            assertTrue(query, found is AppLauncher.Resolution.Found)
+            assertEquals(
+                query,
+                "org.smarttube.stable",
+                (found as AppLauncher.Resolution.Found).entry.packageName,
+            )
+        }
+        // Without SmartTube installed, fall back to the official app.
+        val noSmartTube = apps.filter { it.packageName != "org.smarttube.stable" }
+        val fallback = AppLauncher.resolve(noSmartTube, "YouTube")
+        assertTrue(fallback is AppLauncher.Resolution.Found)
+        assertEquals(
+            "com.google.android.youtube.tv",
+            (fallback as AppLauncher.Resolution.Found).entry.packageName,
+        )
     }
 
     @Test fun cacheRoundTripAndFreshness() {

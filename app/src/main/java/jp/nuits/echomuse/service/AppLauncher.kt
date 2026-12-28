@@ -26,6 +26,22 @@ internal object AppLauncher {
 
     internal data class AppEntry(val label: String, val packageName: String)
 
+    /**
+     * Spoken aliases: "YouTube" on this Echo means SmartTube
+     * (org.smarttube.stable), because the official YouTube app does not work
+     * without Google services on LineageOS. SmartTube is preferred whenever
+     * it is installed, even if the official app is also present.
+     */
+    internal val PACKAGE_ALIASES = mapOf(
+        "youtube" to "org.smarttube.stable",
+        "you tube" to "org.smarttube.stable",
+    )
+
+    private val LEADING_VERBS = setOf(
+        "liga", "ligue", "ligar", "abre", "abra", "abrir",
+        "inicia", "inicie", "iniciar", "coloca", "coloque", "colocar",
+    )
+
     // ---- pure helpers (unit tested) ----
 
     internal fun normalize(text: String): String {
@@ -51,8 +67,19 @@ internal object AppLauncher {
         if (q.isEmpty()) return Resolution.NotFound
         entries.firstOrNull { it.packageName.equals(q, ignoreCase = true) }
             ?.let { return Resolution.Found(it) }
-        val nq = normalize(q)
+        var nq = normalize(q)
+        // Speech often arrives as a full phrase: "ligar youtube", "abre o spotify".
+        val words = nq.split(" ").filter { it.isNotEmpty() }.toMutableList()
+        while (words.size > 1 && words.first() in LEADING_VERBS) words.removeAt(0)
+        if (words.size > 1 && words.first() in setOf("o", "a", "no", "na")) words.removeAt(0)
+        nq = words.joinToString(" ")
         if (nq.isEmpty()) return Resolution.NotFound
+        // Alias first: "YouTube" resolves to SmartTube when installed,
+        // preferring it over the broken official app.
+        PACKAGE_ALIASES[nq]?.let { aliasPackage ->
+            entries.firstOrNull { it.packageName == aliasPackage }
+                ?.let { return Resolution.Found(it) }
+        }
         val exact = entries.filter { normalize(it.label) == nq }
         if (exact.size == 1) return Resolution.Found(exact[0])
         if (exact.size > 1) return Resolution.Ambiguous(exact)
@@ -70,7 +97,10 @@ internal object AppLauncher {
     internal fun entriesToJson(entries: List<AppEntry>): JSONArray {
         val arr = JSONArray()
         entries.forEach {
-            arr.put(JSONObject().put("label", it.label).put("package", it.packageName))
+            val obj = JSONObject().put("label", it.label).put("package", it.packageName)
+            PACKAGE_ALIASES.entries.firstOrNull { (_, pkg) -> pkg == it.packageName }
+                ?.let { (alias, _) -> obj.put("alias", alias.replaceFirstChar { c -> c.uppercase() }) }
+            arr.put(obj)
         }
         return arr
     }

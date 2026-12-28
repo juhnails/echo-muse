@@ -264,7 +264,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - Prefer `home.command` for house devices: the Echo executes it directly on the local network and returns confirmed state or "sem confirmação". The device catalog is dynamic and cached on the Echo: call `home.status` to see current devices, labels, actions (like "/fan/on") and states, including devices added to the panel later. Pass action exactly as listed in the catalog. Only fall back to the cloud bridge if the Echo is offline or home.command reports not configured. Never claim a device changed state unless confirmed=true; infrared mini-* actions have no physical confirmation. If catalog_stale=true the list may be outdated.
-- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. Only claim an app opened when launched=true; confirmed=true means it reached the foreground.
+- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. On this Echo, "YouTube" means SmartTube: when the user says "ligar YouTube", "abre o YouTube" or just "YouTube", call apps.open with app="YouTube" and it opens SmartTube (the official YouTube app does not work here). Only claim an app opened when launched=true; confirmed=true means it reached the foreground.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
     fun initialize(context: Context) {
@@ -1753,7 +1753,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ) { params -> invokeGuarded("apps.list", params) },
             Command(
                 name = "apps.open",
-                description = "Open an app installed on the Echo by name or package, for example Spotify. Returns launched and confirmed (reached foreground). Call apps.list if unsure what is installed.",
+                description = "Open an app installed on the Echo by name or package, for example Spotify. \"YouTube\" opens SmartTube on this Echo. Returns launched and confirmed (reached foreground). Call apps.list if unsure what is installed.",
                 required = mapOf(
                     "app" to Parameter(JsonType.STRING, "Installed app name or package, like Spotify."),
                 ),
