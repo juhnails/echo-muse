@@ -42,8 +42,7 @@ internal object HomePanel {
      * Derive the catalog from the panel page + /status, like the cloud bridge:
      * toggle('key') buttons, the k==='key'?'path' mapping in toggle(), the
      * <strong> label inside each button, and current state from /status
-     * (top-level key, path key, or plugs.<path>.state). PS5 apps from
-     * status.apps become /ps5/app/<id> actions via catalogApps().
+     * (top-level key, path key, or plugs.<path>.state).
      */
     internal fun parseCatalog(html: String, status: JSONObject?): List<Device> {
         val pathByKey = pathMapRegex.findAll(html).associate { it.groupValues[1] to it.groupValues[2] }
@@ -92,18 +91,7 @@ internal object HomePanel {
                 .put("actions", org.json.JSONArray(listOf("/${d.path}/on", "/${d.path}/off")))
                 .put("state", d.state ?: JSONObject.NULL))
         }
-        val result = JSONObject().put("devices", arr)
-        status?.optJSONObject("apps")?.let { apps ->
-            val appArr = org.json.JSONArray()
-            val keys = apps.keys()
-            while (keys.hasNext()) {
-                val name = keys.next()
-                appArr.put(JSONObject().put("label", name)
-                    .put("action", "/ps5/app/" + apps.optString(name)))
-            }
-            result.put("apps", appArr)
-        }
-        return result
+        return JSONObject().put("devices", arr)
     }
 
     fun isPrivateIpv4(host: String): Boolean {
@@ -268,7 +256,9 @@ internal object HomePanel {
         val (host, port) = endpoint(ctx)
             ?: return JSONObject().put("configured", false)
                 .put("error", "home panel not configured on this device")
-        val (code, body) = http(host, port, "GET", "/status", null)
+        val (code, body) = runCatching { http(host, port, "GET", "/status", null) }
+            .getOrElse { return JSONObject().put("configured", true).put("ok", false)
+                .put("error", "panel unreachable: ${it.message}") }
         val result = JSONObject().put("configured", true).put("http_status", code)
         val statusJson = runCatching { JSONObject(body) }.getOrNull()
         if (statusJson != null) result.put("status", statusJson)
@@ -286,21 +276,16 @@ internal object HomePanel {
 
     /** True when a status value for [device] matches the desired on/off. */
     internal fun confirmedIn(status: JSONObject, device: String, wantOn: Boolean): Boolean {
-        val keys = status.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val value = status.opt(key)
-            if (value is JSONObject && confirmedIn(value, device, wantOn)) return true
-            if (!key.lowercase().contains(device)) continue
-            val on = when (value) {
-                is Boolean -> value
-                is Number -> value.toInt() != 0
-                is String -> value.lowercase() in setOf("on", "ligado", "true", "1", "playing", "rest_mode_on")
-                else -> null
-            }
-            if (on == wantOn) return true
+        // Exact key only: substring matching could confirm from an unrelated
+        // field (e.g. "fan" inside another device name) and fake success.
+        val value = status.opt(device) ?: return false
+        val on = when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String -> value.lowercase() in setOf("on", "ligado", "true", "1")
+            else -> null
         }
-        return false
+        return on == wantOn
     }
 
     fun command(ctx: Context, rawAction: String): JSONObject {
@@ -323,7 +308,9 @@ internal object HomePanel {
                 .put("error", "device not in panel catalog: $devicePath")
                 .put("catalog", catalogJson(catalog, null))
         val body = JSONObject().put("action", action).toString()
-        val (code, response) = http(host, port, "POST", "/command", body)
+        val (code, response) = runCatching { http(host, port, "POST", "/command", body) }
+            .getOrElse { return JSONObject().put("ok", false).put("action", action)
+                .put("confirmed", false).put("error", "panel unreachable: ${it.message}") }
         val result = JSONObject()
             .put("ok", code in 200..299)
             .put("action", action)

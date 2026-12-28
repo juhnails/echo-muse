@@ -57,12 +57,14 @@ class HomePanelTest {
     }
 
     @Test fun confirmationMatching() {
-        val status = JSONObject("""{"fan":true,"tv":"off","nested":{"ar":"ligado"}}""")
+        val status = JSONObject("""{"fan":true,"tv":"off","ar":"ligado","mini-fan":true}""")
         assertTrue(HomePanel.confirmedIn(status, "fan", true))
         assertFalse(HomePanel.confirmedIn(status, "fan", false))
         assertTrue(HomePanel.confirmedIn(status, "tv", false))
         assertTrue(HomePanel.confirmedIn(status, "ar", true))
         assertFalse(HomePanel.confirmedIn(status, "xbox", true))
+        // No substring confirmation from another device key.
+        assertFalse(HomePanel.confirmedIn(JSONObject("{\"mini-fan\":true}"), "fan", true))
     }
 
     @Test fun chunkedDecoding() {
