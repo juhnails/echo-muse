@@ -35,6 +35,19 @@ internal class DeviceCommandHandler(
                 if (!MediaControls.hasAccess(ctx)) throw CommandPermissions.missingAccess()
                 MediaControls.execute(ctx, name)
             }
+            "voice.set_volume" -> {
+                val value = (params.opt("percent") as? Number)?.toDouble()
+                if (value == null || value !in 0.0..VoiceGain.MAX_PERCENT.toDouble() || value % 1.0 != 0.0) {
+                    throw CommandFailure("invalid_params", "percent must be an integer from 0 to ${VoiceGain.MAX_PERCENT}")
+                }
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val ctx = appContext() ?: throw CommandFailure("unavailable", "device unavailable")
+                ctx.getSharedPreferences(VoiceGain.PREFS, Context.MODE_PRIVATE)
+                    .edit().putInt(VoiceGain.KEY_PERCENT, value.toInt()).apply()
+                JSONObject().put("voice_percent", value.toInt())
+            }
             "audio.set_volume", "display.set_brightness" -> {
                 val value = (params.opt("percent") as? Number)?.toDouble()
                 if (value == null || value !in 0.0..100.0 || value % 1.0 != 0.0) {

@@ -219,7 +219,9 @@ internal class LocalInputGain {
         // The cronos microphone delivers peaks around 750/32768 even under
         // 1 m, so 16x still left speech near -9 dBFS. Allow up to 32x and
         // soft-compress above 24576 instead of hard-clipping loud peaks.
-        factor = (24576 / maxOf(1, envelope)).coerceIn(1,32)
+        // Noise floor: do not pump silence/room noise to full scale.
+        factor = if (envelope < 150) minOf(4, (24576 / maxOf(1, envelope)).coerceIn(1,32))
+            else (24576 / maxOf(1, envelope)).coerceIn(1,32)
         if (factor > 1) {
             for (i in 0 until n) {
                 val v = samples[i].toInt() * factor

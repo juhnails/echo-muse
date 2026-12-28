@@ -74,6 +74,7 @@ internal class AudioCaptureLoop(
                     record = AndroidMic24kCapture()
 
                     val localGain = LocalInputGain()
+                    val uplinkGain = UplinkGain()
                     val frameShorts = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
                     var silentSamples = 0
                     val muteSamples = RealtimeVoiceCall.SAMPLE_RATE * 600 / 1000
@@ -93,7 +94,9 @@ internal class AudioCaptureLoop(
                         val callActive = isCallActive()
                         if (callActive) {
                             try {
-                                preRollBuffer.pushFrame(pcmBytes, nowElapsed)
+                                // Gained copy for the call: raw cronos audio is
+                                // ~-34 dBFS and the cloud misses commands.
+                                preRollBuffer.pushFrame(uplinkGain.apply(pcmBytes), nowElapsed)
                             } catch (_: WakeWordBacklogException) {
                                 onOverflow()
                                 continue

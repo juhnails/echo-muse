@@ -47,3 +47,11 @@ a Echo offline ou sem configuração.
   painel estiver inacessível, usa o cache com `catalog_stale=true`, sem
   fingir confirmação. Confirmação de estado via `/status`, até 3 tentativas;
   infravermelho (mini-*) sem confirmação física.
+
+## 0.3.7 — microfone, volume e segundo plano
+
+- Ganho no uplink da chamada (base ~12 dB + AGC com piso de ruído e limitador suave): o áudio da chamada não vai mais cru a ~-34 dBFS.
+- AGC do wake com piso de ruído, sem bombear silêncio.
+- Ducking durante a chamada (foco MAY_DUCK; plano B baixa mídia e restaura) e volume da voz da Muse separado (`voice.set_volume`, padrão 150%).
+- Acordar por palavra não rouba a tela de outro app; escuta continua em segundo plano e o boot já abre uma vez para liberar o microfone.
+- Alias YouTube→SmartTube mantido da 0.3.6. Estéreo/mics separados não confirmado nesta ROM; não incluído.

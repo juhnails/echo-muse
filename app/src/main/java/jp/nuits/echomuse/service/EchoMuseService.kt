@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -70,6 +72,7 @@ import jp.nuits.muse.protocol.EndCallResult
 import jp.nuits.muse.protocol.RealtimeCall
 import jp.nuits.muse.protocol.Parameter
 import jp.nuits.muse.protocol.RealtimeVoiceCall
+import jp.nuits.muse.protocol.VoicePcmSink
 import jp.nuits.muse.protocol.SavedPairing
 import jp.nuits.muse.protocol.ServerHosts
 import jp.nuits.muse.protocol.sendEndCall
@@ -154,6 +157,54 @@ object EchoMuseRuntime {
     private fun isMediaMuted(): Boolean {
         val audio = appContext?.getSystemService(AudioManager::class.java) ?: return false
         return audio.isStreamMute(AudioManager.STREAM_MUSIC) || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+    }
+
+    // Ducking: ask the system to lower other apps while Muse listens/speaks.
+    // Android 11 does not enforce it, so if focus is denied we lower media
+    // volume manually and always restore it at call end.
+    private var duckFocusRequest: AudioFocusRequest? = null
+    private var duckSavedMusicVolume: Int? = null
+
+    private fun startDucking() {
+        val ctx = appContext ?: return
+        val audio = ctx.getSystemService(AudioManager::class.java) ?: return
+        try {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            duckFocusRequest = request
+            if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (current > 0) {
+                    duckSavedMusicVolume = current
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, maxOf(1, current * 2 / 5), 0)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopDucking() {
+        val ctx = appContext ?: return
+        val audio = ctx.getSystemService(AudioManager::class.java) ?: return
+        try {
+            duckFocusRequest?.let { audio.abandonAudioFocusRequest(it) }
+        } catch (_: Exception) {
+        }
+        duckFocusRequest = null
+        duckSavedMusicVolume?.let { saved ->
+            try {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0)
+            } catch (_: Exception) {
+            }
+        }
+        duckSavedMusicVolume = null
     }
 
     internal fun closeSoundPlayer() {
@@ -261,10 +312,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
-- Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
+- Use `audio.set_volume` for media volume and `voice.set_volume` for Muse's own voice volume (percent, 100 = unchanged, up to 300), so music can stay low while Muse speaks louder. Media is ducked automatically during calls. and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - Prefer `home.command` for house devices: the Echo executes it directly on the local network and returns confirmed state or "sem confirmação". The device catalog is dynamic and cached on the Echo: call `home.status` to see current devices, labels, actions (like "/fan/on") and states, including devices added to the panel later. Pass action exactly as listed in the catalog. Only fall back to the cloud bridge if the Echo is offline or home.command reports not configured. Never claim a device changed state unless confirmed=true; infrared mini-* actions have no physical confirmation. If catalog_stale=true the list may be outdated.
-- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. On this Echo, "YouTube" means SmartTube: when the user says "ligar YouTube", "abre o YouTube" or just "YouTube", call apps.open with app="YouTube" and it opens SmartTube (the official YouTube app does not work here). Only claim an app opened when launched=true; confirmed=true means it reached the foreground.
+- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. On this Echo, "YouTube" means SmartTube: when the user says "ligar YouTube", "abre o YouTube" or just "YouTube", call apps.open with app="YouTube" and it opens SmartTube (the official YouTube app does not work here). Only claim an app opened when launched=true; confirmed=true means it reached the foreground. Wake-word listening keeps running with another app on screen and does not steal the screen; use `apps.home` only when the user asks to see Muse.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
     fun initialize(context: Context) {
@@ -765,7 +816,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
         if (!isCallGenActive(callGen)) return false
         CallDiagnostics.record("call", if (wakeGeneration != null) "wake" else "manual")
-        wakeDisplayAndBringToFront()
+        // Do not steal the screen from Spotify/SmartTube on wake; only a
+        // manual tap or an explicit request brings Muse to the front.
+        if (wakeGeneration == null) wakeDisplayAndBringToFront() else wakeDisplayOnly()
+        startDucking()
         EarconPlayer.playWakeChime()
 
         _state.update { s ->
@@ -995,7 +1049,17 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         currentCall = call
                     }
                     val reason = try {
-                        call.run(pcmSource, createdTrack)
+                        val voicePercent = appContext?.getSharedPreferences(VoiceGain.PREFS, Context.MODE_PRIVATE)
+                            ?.getInt(VoiceGain.KEY_PERCENT, VoiceGain.DEFAULT_PERCENT) ?: VoiceGain.DEFAULT_PERCENT
+                        val voiceSink = object : VoicePcmSink {
+                            override val queueCapacityBytes get() = createdTrack.queueCapacityBytes
+                            override val queuedBytes get() = createdTrack.queuedBytes
+                            override val outputLatencyMs get() = createdTrack.outputLatencyMs
+                            override fun writePcm(pcm: ByteArray): Int =
+                                createdTrack.writePcm(VoiceGain.apply(pcm, voicePercent))
+                            override fun flushPcm(): Int = createdTrack.flushPcm()
+                        }
+                        call.run(pcmSource, voiceSink)
                     } finally {
                         admissionSent = call.admissionSent
                     }
@@ -1069,6 +1133,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 } catch (_: Exception) {
                 }
                 if (endedAsActiveCall) {
+                    stopDucking()
                     resetCallState(SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS)
                     EarconPlayer.playEndChime()
                     resumeAfterCall(500L)
@@ -1091,6 +1156,22 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         return true
+    }
+
+    private fun wakeDisplayOnly() {
+        val ctx = appContext ?: return
+        try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            @Suppress("DEPRECATION")
+            val pulse = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "echomuse:wakeword_wakeup",
+            )
+            pulse?.acquire(10_000L)
+        } catch (_: Exception) {
+        }
     }
 
     private fun wakeDisplayAndBringToFront() {
@@ -1153,7 +1234,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
 
         resetCallState(guardUntil)
-        if (wasActive) EarconPlayer.playEndChime()
+        if (wasActive) {
+            stopDucking()
+            EarconPlayer.playEndChime()
+        }
 
         // Leave the transport and playback owner alive until end-call completes.
         callToStop?.requestHangup(reason) ?: jobToCancel?.cancel()
@@ -1736,6 +1820,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Set media volume to the nearest supported step. Zero mutes playback.",
                 required = percentParam,
             ) { params -> invokeGuarded("audio.set_volume", params) },
+            Command(
+                name = "voice.set_volume",
+                description = "Set Muse's own voice volume percent (100 = unchanged, up to 300), separate from media volume. Use when the user asks Muse to speak louder or quieter without changing music volume.",
+                required = percentParam,
+            ) { params -> invokeGuarded("voice.set_volume", params) },
             Command(
                 name = "home.status",
                 description = "Read Smart Home panel state and the dynamic device catalog (devices, labels, actions, states) directly over the local network from the Echo. Catalog is cached and refreshed periodically; catalog_stale marks possibly outdated data.",
