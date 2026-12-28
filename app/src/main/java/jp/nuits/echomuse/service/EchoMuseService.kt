@@ -263,6 +263,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
+- Prefer `home.command` for house devices: the Echo executes it directly on the local network and returns confirmed state or "sem confirmação". The device catalog is dynamic and cached on the Echo: call `home.status` to see current devices, labels, actions (like "/fan/on") and states, including devices added to the panel later. Pass action exactly as listed in the catalog. Only fall back to the cloud bridge if the Echo is offline or home.command reports not configured. Never claim a device changed state unless confirmed=true; infrared mini-* actions have no physical confirmation. If catalog_stale=true the list may be outdated.
+- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. Only claim an app opened when launched=true; confirmed=true means it reached the foreground.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
     fun initialize(context: Context) {
@@ -1240,7 +1242,20 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    private var homeCatalogLoopJob: kotlinx.coroutines.Job? = null
+
+    private fun ensureHomeCatalogLoop() {
+        if (homeCatalogLoopJob?.isActive == true) return
+        homeCatalogLoopJob = scope.launch {
+            while (true) {
+                appContext?.let { HomePanel.refreshCatalogAsync(it); AppLauncher.refreshAsync(it) }
+                delay(5 * 60 * 1000L)
+            }
+        }
+    }
+
     private fun ensureBackgroundLoops() {
+        ensureHomeCatalogLoop()
         ensureLinkLoop()
         ensureTokenRotationLoop()
         ensureAvatarSyncLoop()
@@ -1722,6 +1737,32 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 required = percentParam,
             ) { params -> invokeGuarded("audio.set_volume", params) },
             Command(
+                name = "home.status",
+                description = "Read Smart Home panel state and the dynamic device catalog (devices, labels, actions, states) directly over the local network from the Echo. Catalog is cached and refreshed periodically; catalog_stale marks possibly outdated data.",
+            ) { params -> invokeGuarded("home.status", params) },
+            Command(
+                name = "home.command",
+                description = "Control a house device directly over the local network from the Echo, validated against the cached panel catalog. Returns confirmed state when the panel status matches. Call home.status first if unsure which devices exist.",
+                required = mapOf(
+                    "action" to Parameter(JsonType.STRING, "Panel action from home.status catalog, like /fan/on or /fan/off."),
+                ),
+            ) { params -> invokeGuarded("home.command", params) },
+            Command(
+                name = "apps.list",
+                description = "List launchable apps installed on the Echo (label and package). Dynamic and cached; newly installed apps appear without an Echo Muse update.",
+            ) { params -> invokeGuarded("apps.list", params) },
+            Command(
+                name = "apps.open",
+                description = "Open an app installed on the Echo by name or package, for example Spotify. Returns launched and confirmed (reached foreground). Call apps.list if unsure what is installed.",
+                required = mapOf(
+                    "app" to Parameter(JsonType.STRING, "Installed app name or package, like Spotify."),
+                ),
+            ) { params -> invokeGuarded("apps.open", params) },
+            Command(
+                name = "apps.home",
+                description = "Bring Echo Muse back to the front on the Echo screen.",
+            ) { params -> invokeGuarded("apps.home", params) },
+            Command(
                 name = "display.set_brightness",
                 description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
                 required = percentParam,
@@ -1736,7 +1777,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             throw CommandPermissions.pendingError()
         }
         return try {
-            executeDeviceCommand(name, params, ownerKey)
+            if (name.startsWith("home.") || name.startsWith("apps.")) {
+                withContext(Dispatchers.IO) { executeDeviceCommand(name, params, ownerKey) }
+            } else {
+                executeDeviceCommand(name, params, ownerKey)
+            }
         } catch (e: CommandFailure) {
             if (e.code != CommandPermissions.REQUIRED) throw e
             val requested = withContext(Dispatchers.Main.immediate) {
@@ -1857,6 +1902,7 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_START_CALL = "jp.nuits.echomuse.ACTION_START_CALL"
         const val ACTION_HANGUP = "jp.nuits.echomuse.ACTION_HANGUP"
         const val ACTION_TOGGLE_WAKEWORD = "jp.nuits.echomuse.ACTION_TOGGLE_WAKEWORD"
+        const val ACTION_SET_HOME_PANEL = "jp.nuits.echomuse.ACTION_SET_HOME_PANEL"
 
         internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
             if (!intent.hasExtra("thread_id")) return start(null)
@@ -1906,6 +1952,13 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 EchoMuseRuntime.setWakeWordEnabled(next)
                 resultCode = 0
                 resultData = "OK: wakeWordEnabled=$next"
+            }
+            ACTION_SET_HOME_PANEL -> {
+                val host = intent.getStringExtra("host") ?: ""
+                val port = intent.getIntExtra("port", 0)
+                val ok = HomePanel.configure(context, host, port)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: home panel configured" else "ERROR: host must be a private LAN IPv4 and port 1-65535"
             }
             "jp.nuits.echomuse.ACTION_PREVIEW_UI" -> {
                 val mode = intent.getStringExtra("mode") ?: "reset"

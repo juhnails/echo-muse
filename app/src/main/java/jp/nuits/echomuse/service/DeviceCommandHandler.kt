@@ -106,6 +106,38 @@ internal class DeviceCommandHandler(
                     JSONObject().put("pinned", text)
                 }
             }
+            "home.status", "home.command" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val ctx = appContext() ?: throw CommandFailure("unavailable", "device unavailable")
+                if (name == "home.status") {
+                    HomePanel.status(ctx)
+                } else {
+                    val action = params.optString("action", "")
+                    if (HomePanel.normalizeAction(action) == null) {
+                        throw CommandFailure("invalid_params", "action must match /device/on or /device/off; call home.status for the live catalog")
+                    }
+                    HomePanel.command(ctx, action)
+                }
+            }
+            "apps.list", "apps.open", "apps.home" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val ctx = appContext() ?: throw CommandFailure("unavailable", "device unavailable")
+                when (name) {
+                    "apps.list" -> AppLauncher.list(ctx)
+                    "apps.home" -> AppLauncher.home(ctx)
+                    else -> {
+                        val app = params.optString("app", "").trim()
+                        if (app.isEmpty()) {
+                            throw CommandFailure("invalid_params", "app must be an installed app name or package; call apps.list")
+                        }
+                        AppLauncher.open(ctx, app)
+                    }
+                }
+            }
             else -> throw CommandFailure("unsupported", "unknown command: $name")
         }
     }

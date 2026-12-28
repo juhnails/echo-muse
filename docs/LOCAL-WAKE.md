@@ -17,3 +17,33 @@ A palavra "Alexa" entrou como opção em Ativação. Ela não existe no vocabul�
 O ganho automático subiu o teto de 16× para 32× com compressão suave acima de 24576, porque o microfone da cronos entrega picos perto de 750/32768 mesmo a menos de 1 m. Ganho no aplicativo não recupera detalhe perdido na captação; se continuar falhando, o gargalo é o nível na origem (mixer/HAL), não a palavra.
 
 Trocar o interpretador por openWakeWord foi avaliado e adiado: ele tem modelo pronto para "alexa", mas exige pipeline novo (mel-espectrograma + embedding + classificador TFLite) e validação própria em 1 GB de RAM. Fica como próximo passo se o Vosk com Alexa não bastar.
+
+## 0.3.5 — caminho local Echo → painel (home.command/home.status)
+
+Comandos de aparelho `home.status` (leitura) e `home.command` (ação de lista
+fechada: ps5/tv/xbox/fan/ar/mini_tudo/mini_luz/mini_vent, on/off) executam
+direto na rede local para a API do painel (`GET /status`, `POST /command` com
+`X-Smart-Home: 1`), sem relé nem ponte. O endereço do painel fica só nas
+preferências locais do app (broadcast administrativo via ADB
+`ACTION_SET_HOME_PANEL` com extras host/port, restrito pela permissão DUMP),
+precisa ser IPv4 privado, e o HTTP claro vai por socket somente para esse
+endereço configurado — sem exceção geral de cleartext e sem URL livre vinda
+da nuvem. Confirmação por `/status` em até 3 tentativas; sem casamento,
+retorna "sem confirmação" (mini_* é infravermelho, sem confirmação física).
+O guia do aparelho manda preferir `home.command` e cair para a ponte só com
+a Echo offline ou sem configuração.
+
+## 0.3.5 — caminho local Echo→painel com catálogo dinâmico e cache
+
+- Comandos `home.status`/`home.command`: a Echo executa direto na rede local
+  contra o painel Smart Home configurado localmente (broadcast ADB
+  `ACTION_SET_HOME_PANEL` com host privado + porta; endereço nunca no código).
+- Catálogo dinâmico: dispositivos/ações/estado lidos do próprio painel
+  (botões toggle + mapeamento de caminho + `/status`), então dispositivo
+  novo no padrão do painel aparece sem nova versão do app. Validação contra
+  o catálogo; sem URL livre vinda da nuvem.
+- Cache do catálogo em memória e persistido, atualizado em segundo plano a
+  cada 5 minutos e quando estiver velho (>3 min) ao usar home.*; se o
+  painel estiver inacessível, usa o cache com `catalog_stale=true`, sem
+  fingir confirmação. Confirmação de estado via `/status`, até 3 tentativas;
+  infravermelho (mini-*) sem confirmação física.
