@@ -16,6 +16,27 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Restore signing keystore and verify certificate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ECHO_MUSE_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Secret ECHO_MUSE_DEBUG_KEYSTORE_BASE64 is missing" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          expected="2D:2A:3B:A0:11:72:76:5D:93:01:8F:25:CF:FB:B6:77:78:5B:AD:D3:2A:0A:B1:99:0B:6E:A1:EC:D6:33:EF:4D"
+          actual="$("$JAVA_HOME/bin/keytool" -list -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -alias androiddebugkey -storepass android \
+            | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1)"
+          echo "Keystore certificate SHA-256: $actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "Certificate does not match the Echo Muse app installed on the Echo" >&2
+            exit 1
+          fi
       - name: Check and install Android SDK
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -29,7 +50,8 @@ jobs:
         run: bash ./gradlew --no-daemon :app:assembleDebug
       - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk | tee /tmp/apksigner.txt
+          grep -qi "Signer #1 certificate SHA-256 digest: 2d2a3ba01172765d93018f25cffbb677785badd32a0ab1990b6ea1ecd633ef4d" /tmp/apksigner.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Echo-Muse-test-APK
