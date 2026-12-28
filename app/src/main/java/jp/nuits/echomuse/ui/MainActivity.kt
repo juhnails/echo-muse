@@ -1158,13 +1158,13 @@ class MainActivity : Activity() {
                     trial == null -> "Teste local sem chamada"
                     else -> "Detecções: " + hits
                 }
-                localHint.text = "Fale só a palavra, faça uma pausa e aguarde. Não é preciso dizer Hey."
+                localHint.text = if (word == "eco") "Diga Olá Eco, Ei Eco ou Eco. Faça uma pausa." else "Diga Muse e faça uma pausa."
                 val step = when { st.tuneFrames < 50 -> 0; st.tuneFrames < 117 -> 1; st.tuneFrames < 184 -> 2; else -> 3 }
                 status.text = when {
                     !running -> if (hits > 0) "Detectado" else "Teste sua voz"
                     loading -> "Aguarde"
                     step == 0 -> "Silêncio"
-                    else -> "Diga " + title + "   " + step + "/3"
+                    else -> "Diga " + (if (word == "eco") "Olá Eco" else title) + "   " + step + "/3"
                 }
                 status.setTextColor(mint)
                 status.setCompoundDrawables(null,null,null,null)

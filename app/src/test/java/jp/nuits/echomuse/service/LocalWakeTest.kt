@@ -14,7 +14,8 @@ class LocalWakeTest {
             assertFalse(acceptsLocal(sample(other),"eco"))
     }
     @Test fun rejectUncertainOrImplausible() {
-        assertFalse(acceptsLocal(sample("eco",0.7),"eco"))
+        assertTrue(acceptsLocal(sample("eco",0.7),"eco"))
+        assertFalse(acceptsLocal(sample("eco",0.69),"eco"))
         assertFalse(acceptsLocal(sample("eco",end=0.2),"eco"))
         assertFalse(acceptsLocal(sample("eco",end=2.2),"eco"))
         assertFalse(acceptsLocal("{}","eco"))
@@ -31,5 +32,40 @@ class LocalInputGainTest {
         g.apply(b,2)
         assertArrayEquals(shortArrayOf(-32768,32767),b)
         assertEquals(1,g.factor)
+    }
+}
+
+
+class LocalWakeRegressionTest {
+    @Test fun stablePartialsMustBeConsecutiveAndExact() {
+        val partial = StablePartial()
+        assertFalse(partial.accept("eco", "eco"))
+        assertFalse(partial.accept("eco agora", "eco"))
+        assertFalse(partial.accept("eco", "eco"))
+        assertTrue(partial.accept("eco", "eco"))
+        partial.reset()
+        assertFalse(partial.accept("ei eco", "eco"))
+        assertTrue(partial.accept("ei eco", "eco"))
+        assertFalse(partial.accept("muse", "eco"))
+    }
+
+    @Test fun phrasesRequireBothWords() {
+        for (prefix in listOf("ei", "olá")) {
+            val json = """{"text":"$prefix eco","result":[{"word":"$prefix","conf":0.8,"start":0,"end":0.2},{"word":"eco","conf":0.7,"start":0.2,"end":0.7}]}"""
+            assertTrue(acceptsLocal(json, "eco"))
+            assertFalse(acceptsLocal(json.replace("0.8","0.6"), "eco"))
+        }
+    }
+
+    @Test fun resamplingPreservesPhaseAndRejectsAliasing() {
+        fun tone(hz: Int) = ShortArray(2400) { (10000 * kotlin.math.sin(2 * Math.PI * hz * it / 24000)).toInt().toShort() }
+        val input = tone(1000)
+        val expected = Downsample24To16().process(input)
+        assertEquals(1600, expected.size)
+        val filter = Downsample24To16()
+        val pieces = input.toList().chunked(127).flatMap { filter.process(it.toShortArray()).toList() }
+        assertArrayEquals(expected, pieces.toShortArray())
+        assertTrue(expected.drop(64).max() > 9500)
+        assertTrue(Downsample24To16().process(tone(10000)).drop(64).max() < 100)
     }
 }

@@ -55,16 +55,36 @@ internal object WakeStats {
     fun snapshot() = "WakeStats offered=$offered decoded=$decoded dropped=$dropped segments=$segments matches=$matches hits=$hits peak=$peak self=$self call=$call"
 }
 
+private fun matchesTarget(text: String, target: String): Boolean = when (target) {
+    "eco" -> text == "eco" || text == "echo" || text == "ei eco" || text == "olá eco"
+    "muse" -> text == "muse"
+    else -> false
+}
+
 internal fun acceptsLocal(json: String, target: String): Boolean {
-    if (target != "eco" && target != "muse") return false
     val data = JSONObject(json)
-    val token = data.optString("text")
-    if (token != target && !(target == "eco" && token == "echo")) return false
+    val text = data.optString("text")
+    if (!matchesTarget(text, target)) return false
     val words = data.optJSONArray("result") ?: return false
-    if (words.length() != 1) return false
-    val w = words.getJSONObject(0)
-    return w.optString("word") == token && w.optDouble("conf") >= 0.90 &&
-        w.optDouble("end") - w.optDouble("start") in 0.21..1.35
+    val expected = text.split(' ')
+    if (words.length() != expected.size) return false
+    return expected.indices.all { i ->
+        val word = words.getJSONObject(i)
+        val duration = word.optDouble("end") - word.optDouble("start")
+        word.optString("word") == expected[i] && word.optDouble("conf") >= 0.70 &&
+            duration in 0.15..1.8
+    }
+}
+
+internal class StablePartial {
+    private var previous = ""
+    fun reset() { previous = "" }
+    fun accept(text: String, target: String): Boolean {
+        val matched = matchesTarget(text, target)
+        val stable = matched && previous == text
+        previous = if (matched) text else ""
+        return stable
+    }
 }
 
 // Never block the microphone thread on decoding. Discard stale decisions across
@@ -83,8 +103,8 @@ internal class LocalWake(private val context: Context, scope: CoroutineScope) {
     private val worker = scope.launch(Dispatchers.IO) {
         try {
             Model(unpack(context).absolutePath).use { model ->
-                val words = "eco muse echo erro é eu o ele aqui oi quero que esse e um você como me muito tudo bem café isso hoje tempo está vai sim não pensar agora casa então para por bom dia gente parece sabe chegar será consegue música televisão luz dá uma dois se faz falar sou mais pode até com tá era tem ela quando qual já [unk]"
-                Recognizer(model, 24000f, org.json.JSONArray(words.split(" ")).toString()).use { rec ->
+                val words = "eco muse echo ei olá erro é eu o ele aqui oi quero que esse e um você como me muito tudo bem café isso hoje tempo está vai sim não pensar agora casa então para por bom dia gente parece sabe chegar será consegue música televisão luz dá uma dois se faz falar sou mais pode até com tá era tem ela quando qual já [unk]"
+                Recognizer(model, 16000f, org.json.JSONArray(words.split(" ")).toString()).use { rec ->
                     rec.setWords(true)
                     // Optional local fixture, never connected to the call handler.
                     val fixture = File(context.cacheDir, "eco-reference.pcm")
@@ -93,12 +113,14 @@ internal class LocalWake(private val context: Context, scope: CoroutineScope) {
                         fixture.inputStream().use { stream ->
                             val chunk = ByteArray(1920)
                             val samples = ShortArray(960)
+                            val filter = Downsample24To16()
                             while (true) {
                                 val n = stream.read(chunk)
                                 if (n <= 0) break
                                 java.nio.ByteBuffer.wrap(chunk).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                                     .asShortBuffer().get(samples, 0, n / 2)
-                                if (rec.acceptWaveForm(samples, n / 2) && acceptsLocal(rec.result, "eco")) passed = true
+                                val pcm = filter.process(samples, n / 2)
+                                if (rec.acceptWaveForm(pcm, pcm.size) && acceptsLocal(rec.result, "eco")) passed = true
                             }
                         }
                         rec.reset()
@@ -108,22 +130,33 @@ internal class LocalWake(private val context: Context, scope: CoroutineScope) {
                     ready = true
                     Log.i("EcoLocal", "Modelo pt pronto")
                     var last = -1L
+                    val filter = Downsample24To16()
+                    val partial = StablePartial()
                     for (frame in frames) {
                         if (frame.epoch != last) {
                             rec.reset()
+                            filter.reset()
+                            partial.reset()
                             last = frame.epoch
                         }
                         WakeStats.decoded.incrementAndGet()
-                        if (rec.acceptWaveForm(frame.data, frame.data.size)) {
+                        val pcm = filter.process(frame.data)
+                        val accepted = if (rec.acceptWaveForm(pcm, pcm.size)) {
+                            partial.reset()
                             val json = rec.result
                             val text = JSONObject(json).optString("text")
                             if (text.isNotBlank()) WakeStats.segments.incrementAndGet()
-                            if (text == frame.target || (text == "echo" && frame.target == "eco"))
-                                WakeStats.matches.incrementAndGet()
-                            if (acceptsLocal(json, frame.target)) {
-                                WakeStats.hits.incrementAndGet()
-                                hit.set(last)
-                            }
+                            if (matchesTarget(text, frame.target)) WakeStats.matches.incrementAndGet()
+                            acceptsLocal(json, frame.target)
+                        } else {
+                            val text = JSONObject(rec.partialResult).optString("partial")
+                            partial.accept(text, frame.target)
+                        }
+                        if (accepted) {
+                            WakeStats.hits.incrementAndGet()
+                            hit.set(last)
+                            partial.reset()
+                            rec.reset()
                         }
                     }
                 }
