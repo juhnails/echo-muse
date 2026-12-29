@@ -71,4 +71,51 @@ internal object MediaControls {
         }
         return payload.put("result", "sent")
     }
+
+    /**
+     * Ducking for video (1.0): pause a playing video session instead of
+     * lowering its volume. Returns the paused package, or null when there
+     * is no playing video session or notification access is not granted
+     * (caller then falls back to volume ducking).
+     */
+    fun pauseVideoIfPlaying(context: Context): String? {
+        val manager = context.getSystemService(MediaSessionManager::class.java) ?: return null
+        val sessions = try {
+            manager.getActiveSessions(ComponentName(context, MediaAccessService::class.java))
+        } catch (_: SecurityException) {
+            return null
+        }
+        val controller = sessions.firstOrNull {
+            isVideoPackage(it.packageName) &&
+                it.playbackState?.state == PlaybackState.STATE_PLAYING &&
+                (it.playbackState?.actions ?: 0L) and PlaybackState.ACTION_PAUSE != 0L
+        } ?: return null
+        return try {
+            controller.transportControls.pause()
+            controller.packageName
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Resume a video session paused by [pauseVideoIfPlaying]. */
+    fun resumeVideo(context: Context, packageName: String): Boolean {
+        val manager = context.getSystemService(MediaSessionManager::class.java) ?: return false
+        val sessions = try {
+            manager.getActiveSessions(ComponentName(context, MediaAccessService::class.java))
+        } catch (_: SecurityException) {
+            return false
+        }
+        val controller = sessions.firstOrNull {
+            it.packageName == packageName &&
+                it.playbackState?.state == PlaybackState.STATE_PAUSED &&
+                (it.playbackState?.actions ?: 0L) and PlaybackState.ACTION_PLAY != 0L
+        } ?: return false
+        return try {
+            controller.transportControls.play()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

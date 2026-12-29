@@ -93,6 +93,15 @@ internal class DeviceCommandHandler(
                     .put("wake_word_enabled", s.wakeWordEnabled)
                     .put("wake_listening_active", s.wakeListeningActive)
                     .put("hardware_mic_muted", s.hardwareMicMuted)
+                    .put("version", BuildConfig.VERSION_NAME)
+                    .put("wake_engine", s.wakeEngine)
+                    .put("wake_ready", s.localReady)
+                    .put("oww_threshold_milli", s.owwThresholdMilli)
+                    .put("last_wake_score", s.lastWakeScore.toDouble())
+                    .put("mic_health", s.micHealth)
+                    .put("mic_restarts", s.micRestarts)
+                    .put("night_auto", s.nightAutoActive)
+                    .put("night_dim", s.nightDimEnabled)
             }
             "display.card" -> {
                 val st = store()

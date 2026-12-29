@@ -55,3 +55,37 @@ a Echo offline ou sem configuração.
 - Ducking durante a chamada (foco MAY_DUCK; plano B baixa mídia e restaura) e volume da voz da Muse separado (`voice.set_volume`, padrão 150%).
 - Acordar por palavra não rouba a tela de outro app; escuta continua em segundo plano e o boot já abre uma vez para liberar o microfone.
 - Alias YouTube→SmartTube mantido da 0.3.6. Estéreo/mics separados não confirmado nesta ROM; não incluído.
+
+## 1.0.0 — openWakeWord Alexa (principal), ducking por fala, vigia, noite
+
+- **Wake "Alexa" no openWakeWord** (modelos TFLite oficiais v0.5.1:
+  melspectrogram + embedding + alexa, baixados no build com SHA-256 pinado em
+  `app/build.gradle.kts`, runtime `tensorflow-lite:2.14.0` com armeabi-v7a).
+  É a escuta principal direto, sem modo sombra. Pipeline 16 kHz em blocos de
+  80 ms (1280 amostras), janela mel de 1760, anel mel 76x32 com `x/10+2`,
+  embedding 96, classificador sobre 16 embeddings, limiar padrão 0,5
+  (ajustável 0,05–0,95 via broadcast administrativo
+  `ACTION_SET_OWW_THRESHOLD` com extra `milli`), warm-up de 16 blocos e
+  refratário de 2 s. **O ganho/AGC atual (`LocalInputGain`, até 32x) continua
+  aplicado antes do detector**, igual ao Vosk. Vosk só entra como fallback se
+  modelo/runtime TFLite falhar tecnicamente; Eco/Muse seguem no Vosk.
+  O classificador alexa é CC BY-NC-SA: uso pessoal neste aparelho, não
+  redistribuir o APK/modelo.
+- **Ducking por fala nos dois sentidos**: música baixa para ~10% enquanto
+  Germano fala (pico do microfone) e enquanto a Muse fala (PCM de voz),
+  restaura entre falas após ~0,9 s de silêncio, com watchdog que sempre
+  restaura sem evidência nova. Vídeo (SmartTube/YouTube/etc.) pausa via
+  MediaSession e retoma no fim da chamada; sem acesso a sessões de mídia,
+  cai para ducking de volume.
+- **Vigia da escuta**: silêncio digital exato prolongado em espera e frames
+  parados disparam rearme da captura com backoff limitado (3 tentativas/
+  10 min); esgotado o orçamento, a tela mostra "Microfone indisponível" e
+  `echomuse.health` expõe `mic_health`/`mic_restarts`/`wake_engine`.
+- **Modo noite automático**: sensor de luz, entra após 10 s a ≤3 lux, sai a
+  ≥12 lux, no primeiro toque (que só acorda) ou ao chamar; relógio âmbar
+  fraco com brilho mínimo. Botão lua continua como override manual.
+- **Retorno ao relógio**: após a conversa, volta à tela do relógio (3 s se
+  chamada manual, 45 s se por wake), exceto se um app foi aberto durante a
+  chamada ou um vídeo pausado retomou.
+- Fora da 1.0: câmera sob demanda, OTA assistida, now-playing/quick
+  controls, volumes por contexto, interfone próprio, presença por câmera.

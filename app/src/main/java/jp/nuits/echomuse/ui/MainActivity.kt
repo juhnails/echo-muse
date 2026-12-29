@@ -23,6 +23,10 @@ import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -358,7 +362,7 @@ class MainActivity : Activity() {
             while (isActive) {
                 updateClockText()
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
-                    EchoMuseRuntime.state.value.nightDimEnabled)
+                    EchoMuseRuntime.state.value.effectiveNight)
                 delay(1000L)
             }
         }
@@ -377,9 +381,23 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private val lightListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor.type == Sensor.TYPE_LIGHT && event.values.isNotEmpty()) {
+                EchoMuseRuntime.onLux(event.values[0])
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
+        // Modo noite automatico pelo sensor de luz (histerese no runtime).
+        val sensors = getSystemService(SensorManager::class.java)
+        sensors?.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
+            sensors.registerListener(lightListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
         renderState(EchoMuseRuntime.state.value)
         applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
@@ -477,6 +495,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        getSystemService(SensorManager::class.java)?.unregisterListener(lightListener)
         if (EchoMuseRuntime.state.value.wakeTuning) EchoMuseRuntime.endWakeTuning()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
@@ -597,6 +616,16 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val st = EchoMuseRuntime.state.value
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && st.effectiveNight &&
+            st.effectiveStage == ScreenStage.STANDBY &&
+            settingsOverlay.visibility != View.VISIBLE
+        ) {
+            // Primeiro toque so acorda do modo noite; nao dispara acao.
+            EchoMuseRuntime.exitNightForInteraction()
+            if (st.nightDimEnabled) EchoMuseRuntime.toggleNightDim()
+            return true
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) walk.touch(true)
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -1149,7 +1178,8 @@ class MainActivity : Activity() {
                 val title = word.replaceFirstChar { it.uppercase() }
                 val hits = trial?.means?.count { it > 0f } ?: 0
                 val loading = running && !st.localReady
-                localTitle.text = "Português • " + title
+                localTitle.text = if (word == "alexa" && st.wakeEngine == "openwakeword")
+                    "openWakeWord • Alexa" else "Português • " + title
                 localStatus.text = when {
                     st.localFailed -> "Detector indisponível"
                     loading -> "Carregando modelo…"
@@ -1175,7 +1205,9 @@ class MainActivity : Activity() {
                 hint.text = "2 s em silêncio. Depois fale uma vez a cada aviso."
                 meter.text = if (running && !loading) "Microfone  " +
                     (20 * kotlin.math.log10(st.tunePeak.coerceAtLeast(1) / 32768.0)).toInt() +
-                    " dBFS" else "Vosk • Ganho automático até 32× • Sem gravar a voz"
+                    " dBFS" else if (word == "alexa" && st.wakeEngine == "openwakeword")
+                    "openWakeWord • Ganho automático até 32× • Limite " + st.owwThresholdMilli / 1000f
+                else "Vosk • Ganho automático até 32× • Sem gravar a voz"
                 test.text = if (running) "Testando…" else "Testar 10 s"
                 test.enable(!running)
                 save.enable(!running && !st.localFailed)
@@ -1408,12 +1440,17 @@ class MainActivity : Activity() {
                 lastLiveVideoH = 0
             }
         }
-        val applyLowBrightness = st.nightDimEnabled && stage != ScreenStage.CALL
+        val applyLowBrightness = st.effectiveNight && stage != ScreenStage.CALL
         dimScrimView.visibility = if (applyLowBrightness) View.VISIBLE else View.GONE
+        if (applyLowBrightness) dimScrimView.setBackgroundColor(0xCC000000.toInt())
+        if (::clockTextView.isInitialized) {
+            clockTextView.setTextColor(if (applyLowBrightness) 0xFFC47A4A.toInt() else Color.WHITE)
+            dateTextView.setTextColor(if (applyLowBrightness) 0xFF8A5A38.toInt() else Color.WHITE)
+        }
         if (lastAppliedDimBrightness != applyLowBrightness) {
             lastAppliedDimBrightness = applyLowBrightness
             val lp = window.attributes
-            lp.screenBrightness = if (applyLowBrightness) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            lp.screenBrightness = if (applyLowBrightness) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = lp
         }
 
@@ -1456,7 +1493,7 @@ class MainActivity : Activity() {
             else -> selected
         }
         if (chatLabel.text != label) chatLabel.text = label
-        val muted = st.hardwareMicMuted
+        val muted = st.hardwareMicMuted || st.micHealth == "unavailable"
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
         talk.isEnabled = !blocked
@@ -1474,18 +1511,24 @@ class MainActivity : Activity() {
             if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
             else talk.icon(R.drawable.ic_mic, 30, ink)
         }
-        if (micState.tag != muted) {
-            micState.tag = muted
-            micState.text = if (muted) getString(R.string.standby_mic_off) else ""
+        val micTag = muted.toString() + st.micHealth
+        if (micState.tag != micTag) {
+            micState.tag = micTag
+            micState.text = when {
+                st.micHealth == "unavailable" -> "Microfone indisponível"
+                st.micHealth == "restarting" -> "Microfone reiniciando…"
+                muted -> getString(R.string.standby_mic_off)
+                else -> ""
+            }
             micState.contentDescription = if (muted) getString(R.string.cd_mic_off) else getString(R.string.cd_mic_on)
             micState.setTextColor(0xFFFF949A.toInt())
             micState.icon(if (muted) R.drawable.ic_muted else R.drawable.ic_mic, 25,
                 if (muted) 0xFFFF949A.toInt() else mint)
         }
-        if (standbyNightBtn.tag != st.nightDimEnabled) {
-            standbyNightBtn.tag = st.nightDimEnabled
-            standbyNightBtn.icon(if (st.nightDimEnabled) R.drawable.ic_sun else R.drawable.ic_moon, 26)
-            standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
+        if (standbyNightBtn.tag != st.effectiveNight) {
+            standbyNightBtn.tag = st.effectiveNight
+            standbyNightBtn.icon(if (st.effectiveNight) R.drawable.ic_sun else R.drawable.ic_moon, 26)
+            standbyNightBtn.contentDescription = if (st.effectiveNight) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia

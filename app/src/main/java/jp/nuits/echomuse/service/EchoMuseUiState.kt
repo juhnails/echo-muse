@@ -63,6 +63,15 @@ data class EchoMuseUiState(
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
     val nightDimEnabled: Boolean = false,
+    /** Automatic night mode from the light sensor (1.0). */
+    val nightAutoActive: Boolean = false,
+    /** ok | muted | restarting | unavailable — honest listening health. */
+    val micHealth: String = "ok",
+    val micRestarts: Int = 0,
+    /** Active wake engine: openwakeword | vosk | hey_muse. */
+    val wakeEngine: String = "hey_muse",
+    /** openWakeWord alexa threshold x1000 (default 500 = 0.5). */
+    val owwThresholdMilli: Int = OwwPipeline.DEFAULT_THRESHOLD_MILLI,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
@@ -89,6 +98,9 @@ data class EchoMuseUiState(
             !hasSdkToken || !isPaired -> ScreenStage.SETUP
             else -> ScreenStage.STANDBY
         }
+
+    val effectiveNight: Boolean
+        get() = nightDimEnabled || nightAutoActive
 
     val effectiveSetupStep: Int
         get() = setupOverrideStep ?: if (!hasSdkToken) 1 else if (!isPaired) 2 else 3

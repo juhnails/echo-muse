@@ -159,15 +159,31 @@ object EchoMuseRuntime {
         return audio.isStreamMute(AudioManager.STREAM_MUSIC) || audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
     }
 
-    // Ducking: ask the system to lower other apps while Muse listens/speaks.
-    // Android 11 does not enforce it, so if focus is denied we lower media
-    // volume manually and always restore it at call end.
+    // Ducking 1.0: media lowers while Germano speaks AND while Muse
+    // speaks, restoring between utterances. AudioFocus ducking is not
+    // enforced on Android 11, so volume is lowered manually (focus kept as
+    // complement); video sessions pause via MediaSession and resume at
+    // call end. Evidence is timestamped (mic speech peak / voice PCM), so
+    // a stuck phase cannot hold the volume down: the manager loop is the
+    // watchdog and always restores after the hold expires.
     private var duckFocusRequest: AudioFocusRequest? = null
     private var duckSavedMusicVolume: Int? = null
+    private var duckJob: Job? = null
+    private val duckPolicy = SpeechDuckPolicy()
+    @Volatile private var lastUserSpeechMs = 0L
+    @Volatile private var lastVoicePcmMs = 0L
+    @Volatile private var pausedVideoPackage: String? = null
+    @Volatile private var appOpenedDuringCall = false
+    @Volatile private var callFromWake = false
+    private var returnToClockJob: Job? = null
 
     private fun startDucking() {
         val ctx = appContext ?: return
         val audio = ctx.getSystemService(AudioManager::class.java) ?: return
+        duckPolicy.forceRestore()
+        lastUserSpeechMs = 0L
+        lastVoicePcmMs = 0L
+        pausedVideoPackage = null
         try {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(
@@ -179,25 +195,55 @@ object EchoMuseRuntime {
                 .setOnAudioFocusChangeListener { }
                 .build()
             duckFocusRequest = request
-            if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            audio.requestAudioFocus(request)
+        } catch (_: Exception) {
+        }
+        duckJob?.cancel()
+        duckJob = scope.launch {
+            try {
+                while (isActive && isCallActive) {
+                    val now = SystemClock.elapsedRealtime()
+                    val userSpeaking = lastUserSpeechMs > 0 && now - lastUserSpeechMs < 1_200L
+                    val museSpeaking = lastVoicePcmMs > 0 && now - lastVoicePcmMs < 1_200L ||
+                        (_state.value.callPhase == CallPhase.SPEAKING &&
+                            lastVoicePcmMs > 0 && now - lastVoicePcmMs < 3_000L)
+                    if (duckPolicy.update(now, userSpeaking, museSpeaking)) {
+                        applyDuck(ctx, audio)
+                    } else {
+                        restoreDuckVolume(audio)
+                    }
+                    delay(120L)
+                }
+            } finally {
+                duckPolicy.forceRestore()
+                restoreDuckVolume(audio)
+            }
+        }
+    }
+
+    private fun applyDuck(ctx: Context, audio: AudioManager) {
+        try {
+            // Video pauses once per call; music ducks by volume each time.
+            if (pausedVideoPackage == null) {
+                pausedVideoPackage = MediaControls.pauseVideoIfPlaying(ctx)
+                if (pausedVideoPackage != null) {
+                    Log.i(TAG, "Ducking: video paused ($pausedVideoPackage)")
+                    return
+                }
+            }
+            if (duckSavedMusicVolume == null) {
                 val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                if (current > 0) {
+                val ducked = Ducking.duckedVolume(current, audio.isMusicActive)
+                if (ducked != null && ducked < current) {
                     duckSavedMusicVolume = current
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, maxOf(1, current * 2 / 5), 0)
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, ducked, 0)
                 }
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun stopDucking() {
-        val ctx = appContext ?: return
-        val audio = ctx.getSystemService(AudioManager::class.java) ?: return
-        try {
-            duckFocusRequest?.let { audio.abandonAudioFocusRequest(it) }
-        } catch (_: Exception) {
-        }
-        duckFocusRequest = null
+    private fun restoreDuckVolume(audio: AudioManager) {
         duckSavedMusicVolume?.let { saved ->
             try {
                 audio.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0)
@@ -205,6 +251,42 @@ object EchoMuseRuntime {
             }
         }
         duckSavedMusicVolume = null
+    }
+
+    /** Stops ducking, restores volume, resumes paused video. Returns true if a video resumed. */
+    private fun stopDucking(): Boolean {
+        duckJob?.cancel()
+        duckJob = null
+        duckPolicy.forceRestore()
+        val ctx = appContext ?: return false
+        val audio = ctx.getSystemService(AudioManager::class.java)
+        if (audio != null) {
+            try {
+                duckFocusRequest?.let { audio.abandonAudioFocusRequest(it) }
+            } catch (_: Exception) {
+            }
+            restoreDuckVolume(audio)
+        }
+        duckFocusRequest = null
+        val paused = pausedVideoPackage
+        pausedVideoPackage = null
+        return if (paused != null) MediaControls.resumeVideo(ctx, paused) else false
+    }
+
+    /**
+     * Retorno garantido ao relogio apos a conversa, sem roubar a tela de um
+     * app/video que o usuario pediu durante a chamada.
+     */
+    private fun scheduleReturnToClock(videoResumed: Boolean) {
+        val delayMs = ReturnToClock.delayMs(appOpenedDuringCall, videoResumed, callFromWake)
+            ?: return
+        returnToClockJob?.cancel()
+        returnToClockJob = scope.launch {
+            delay(delayMs)
+            if (!isCallActive && _state.value.effectiveStage == ScreenStage.STANDBY) {
+                wakeDisplayAndBringToFront()
+            }
+        }
     }
 
     internal fun closeSoundPlayer() {
@@ -283,6 +365,7 @@ object EchoMuseRuntime {
         scope, _state, preRollBuffer, wakeCalls, { appContext }, { isCallActive },
         { closingCallJob?.isCompleted != false && !pendingEndCalls.paused },
         { generation -> WakeStats.call = if (startVoiceCall(wakeGeneration = generation)) "started" else "blocked" },
+        onUserSpeech = { lastUserSpeechMs = SystemClock.elapsedRealtime() },
     ) {
         hangupCall("input_overflow")
         _state.update {
@@ -312,7 +395,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
-- Use `audio.set_volume` for media volume and `voice.set_volume` for Muse's own voice volume (percent, 100 = unchanged, up to 300), so music can stay low while Muse speaks louder. Media is ducked automatically during calls. and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
+- Use `audio.set_volume` for media volume and `voice.set_volume` for Muse's own voice volume (percent, 100 = unchanged, up to 300), so music can stay low while Muse speaks louder. Media ducks automatically while the user or Muse speaks and restores between utterances; video pauses during the call and resumes after. Wake word Alexa runs on-device (openWakeWord). Night mode dims the clock automatically in the dark. and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - Prefer `home.command` for house devices: the Echo executes it directly on the local network and returns confirmed state or "sem confirmação". The device catalog is dynamic and cached on the Echo: call `home.status` to see current devices, labels, actions (like "/fan/on") and states, including devices added to the panel later. Pass action exactly as listed in the catalog. Only fall back to the cloud bridge if the Echo is offline or home.command reports not configured. Never claim a device changed state unless confirmed=true; infrared mini-* actions have no physical confirmation. If catalog_stale=true the list may be outdated.
 - Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. On this Echo, "YouTube" means SmartTube: when the user says "ligar YouTube", "abre o YouTube" or just "YouTube", call apps.open with app="YouTube" and it opens SmartTube (the official YouTube app does not work here). Only claim an app opened when launched=true; confirmed=true means it reached the foreground. Wake-word listening keeps running with another app on screen and does not steal the screen; use `apps.home` only when the user asks to see Muse.
@@ -327,7 +410,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 val threshold = prefs.getInt("milli", prefs.getInt("threshold", 22) * 10)
                 _state.update { it.copy(wakeThreshold = threshold.coerceIn(5,300),
                     wakeWordEnabled = prefs.getBoolean("enabled", true), localWord = prefs.getString("word", "").orEmpty(),
-                    wakeGain = prefs.getInt("gain", 1).coerceIn(1,4)) }
+                    wakeGain = prefs.getInt("gain", 1).coerceIn(1,4),
+                    owwThresholdMilli = prefs.getInt("oww_milli", OwwPipeline.DEFAULT_THRESHOLD_MILLI).coerceIn(50, 950)) }
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
                 store = GadgetStateStore(dir)
@@ -551,8 +635,41 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    private val nightController = NightModeController()
+
     fun toggleNightDim() {
-        _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
+        if (_state.value.effectiveNight) {
+            nightController.exitForInteraction(SystemClock.elapsedRealtime())
+            _state.update { it.copy(nightDimEnabled = false, nightAutoActive = false) }
+        } else {
+            _state.update { it.copy(nightDimEnabled = true) }
+        }
+    }
+
+    /** Light sensor feed from MainActivity (lux). */
+    fun onLux(lux: Float) {
+        val active = nightController.onLux(lux, SystemClock.elapsedRealtime())
+        if (active != _state.value.nightAutoActive) {
+            Log.i(TAG, "Night mode auto=" + active + " lux=" + lux)
+            _state.update { it.copy(nightAutoActive = active) }
+        }
+    }
+
+    /** First touch / wake leaves automatic night mode. */
+    fun exitNightForInteraction() {
+        if (nightController.exitForInteraction(SystemClock.elapsedRealtime()) ||
+            _state.value.nightAutoActive
+        ) {
+            _state.update { it.copy(nightAutoActive = false) }
+        }
+    }
+
+    fun setOwwThresholdMilli(milli: Int): Boolean {
+        if (milli !in 50..950) return false
+        appContext?.getSharedPreferences("wake", Context.MODE_PRIVATE)
+            ?.edit()?.putInt("oww_milli", milli)?.apply()
+        _state.update { it.copy(owwThresholdMilli = milli) }
+        return true
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
@@ -813,6 +930,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
 
         closeSoundPlayer()
+        callFromWake = wakeGeneration != null
+        appOpenedDuringCall = false
+        returnToClockJob?.cancel()
+        exitNightForInteraction()
 
         if (!isCallGenActive(callGen)) return false
         CallDiagnostics.record("call", if (wakeGeneration != null) "wake" else "manual")
@@ -1055,8 +1176,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             override val queueCapacityBytes get() = createdTrack.queueCapacityBytes
                             override val queuedBytes get() = createdTrack.queuedBytes
                             override val outputLatencyMs get() = createdTrack.outputLatencyMs
-                            override fun writePcm(pcm: ByteArray): Int =
-                                createdTrack.writePcm(VoiceGain.apply(pcm, voicePercent))
+                            override fun writePcm(pcm: ByteArray): Int {
+                                if (pcmPeak(pcm) >= 200) {
+                                    lastVoicePcmMs = SystemClock.elapsedRealtime()
+                                }
+                                return createdTrack.writePcm(VoiceGain.apply(pcm, voicePercent))
+                            }
                             override fun flushPcm(): Int = createdTrack.flushPcm()
                         }
                         call.run(pcmSource, voiceSink)
@@ -1133,10 +1258,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 } catch (_: Exception) {
                 }
                 if (endedAsActiveCall) {
-                    stopDucking()
+                    val videoResumed = stopDucking()
                     resetCallState(SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS)
                     EarconPlayer.playEndChime()
                     resumeAfterCall(500L)
+                    scheduleReturnToClock(videoResumed)
                 }
                 try {
                     if (screenWl?.isHeld == true) screenWl.release()
@@ -1234,14 +1360,18 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
 
         resetCallState(guardUntil)
+        var videoResumed = false
         if (wasActive) {
-            stopDucking()
+            videoResumed = stopDucking()
             EarconPlayer.playEndChime()
         }
 
         // Leave the transport and playback owner alive until end-call completes.
         callToStop?.requestHangup(reason) ?: jobToCancel?.cancel()
-        if (wasActive) resumeAfterCall(700L)
+        if (wasActive) {
+            resumeAfterCall(700L)
+            scheduleReturnToClock(videoResumed)
+        }
     }
 
     private fun resetCallState(guardUntil: Long) {
@@ -1891,7 +2021,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         params: JSONObject,
         ownerKey: String? = null,
         onBeforeStateUpdateForTest: (() -> Unit)? = null,
-    ): JSONObject = deviceCommands.executeDeviceCommand(name, params, ownerKey, onBeforeStateUpdateForTest)
+    ): JSONObject {
+        val result = deviceCommands.executeDeviceCommand(name, params, ownerKey, onBeforeStateUpdateForTest)
+        if (name == "apps.open" && result.optBoolean("launched")) {
+            appOpenedDuringCall = true
+            returnToClockJob?.cancel()
+        }
+        return result
+    }
 
     private fun isNetworkOnline(): Boolean {
         val ctx = appContext ?: return false
@@ -1908,7 +2045,10 @@ class EchoMuseService : Service() {
         if ("meter30" in args) WakeStats.startMeter()
         writer.println(WakeStats.report())
         writer.println(WakeStats.snapshot() + " listening=" + s.wakeListeningActive + " ready=" + s.localReady +
-            " muted=" + s.hardwareMicMuted + " stage=" + s.effectiveStage + " suspended=" + (s.suspendedVmId != null))
+            " muted=" + s.hardwareMicMuted + " stage=" + s.effectiveStage + " suspended=" + (s.suspendedVmId != null) +
+            " engine=" + s.wakeEngine + " mic_health=" + s.micHealth + " mic_restarts=" + s.micRestarts +
+            " night_auto=" + s.nightAutoActive + " oww_milli=" + s.owwThresholdMilli +
+            " last_score=" + s.lastWakeScore)
         CallDiagnostics.snapshot().forEach { writer.println(it) }
     }
 
@@ -1992,6 +2132,7 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_HANGUP = "jp.nuits.echomuse.ACTION_HANGUP"
         const val ACTION_TOGGLE_WAKEWORD = "jp.nuits.echomuse.ACTION_TOGGLE_WAKEWORD"
         const val ACTION_SET_HOME_PANEL = "jp.nuits.echomuse.ACTION_SET_HOME_PANEL"
+        const val ACTION_SET_OWW_THRESHOLD = "jp.nuits.echomuse.ACTION_SET_OWW_THRESHOLD"
 
         internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
             if (!intent.hasExtra("thread_id")) return start(null)
@@ -2048,6 +2189,13 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 val ok = HomePanel.configure(context, host, port)
                 resultCode = if (ok) 0 else 1
                 resultData = if (ok) "OK: home panel configured" else "ERROR: host must be a private LAN IPv4 and port 1-65535"
+            }
+            ACTION_SET_OWW_THRESHOLD -> {
+                val milli = intent.getIntExtra("milli", OwwPipeline.DEFAULT_THRESHOLD_MILLI)
+                val ok = EchoMuseRuntime.setOwwThresholdMilli(milli)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: oww_threshold_milli=$milli"
+                    else "ERROR: milli must be 50..950"
             }
             "jp.nuits.echomuse.ACTION_PREVIEW_UI" -> {
                 val mode = intent.getStringExtra("mode") ?: "reset"

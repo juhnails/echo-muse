@@ -172,3 +172,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - **Component**: `net.java.dev.jna:jna:5.18.1`, used by Vosk Android.
 - **License**: LGPL 2.1 or Apache License 2.0
+
+## openWakeWord models and TensorFlow Lite
+
+- **Components**: `org.tensorflow:tensorflow-lite:2.14.0` (Apache License
+  2.0) and the openWakeWord v0.5.1 TFLite models (`melspectrogram`,
+  `embedding_model`, `alexa_v0.1`), downloaded at build time with pinned
+  SHA-256 hashes from <https://github.com/dscripka/openWakeWord>.
+- **License**: melspectrogram/embedding models Apache License 2.0; the
+  alexa classifier model is CC BY-NC-SA 4.0 (non-commercial, share-alike).
+  It is used here for personal use on the owner's device; do not
+  redistribute the built APK or the classifier model.
