@@ -146,11 +146,17 @@ internal class OpenWakeWordDetector(
     private val worker = scope.launch(Dispatchers.IO) {
         val interpreters = mutableListOf<Interpreter>()
         try {
-            val mel = load("oww/melspectrogram.tflite", interpreters)
-            // The melspectrogram input is dynamic; resize before allocating.
-            mel.resizeInput(0, intArrayOf(1, OwwPipeline.MEL_INPUT))
+            // Static input shapes are baked into the model bytes before the
+            // Interpreter is created: its constructor allocates tensors
+            // immediately, and the melspectrogram model's dynamic [-1,-1]
+            // input overflows BytesRequired on 32-bit TFLite before any
+            // resizeInput call could run (1.0.0/1.0.1 failure on cronos).
+            val mel = load("oww/melspectrogram.tflite", interpreters, intArrayOf(1, OwwPipeline.MEL_INPUT))
             mel.allocateTensors()
-            val emb = load("oww/embedding_model.tflite", interpreters)
+            val emb = load(
+                "oww/embedding_model.tflite", interpreters,
+                intArrayOf(1, OwwPipeline.MEL_FRAMES, OwwPipeline.MEL_BINS, 1),
+            )
             emb.allocateTensors()
             val head = load("oww/alexa.tflite", interpreters)
             head.allocateTensors()
@@ -197,15 +203,23 @@ internal class OpenWakeWordDetector(
         }
     }
 
-    private fun load(asset: String, keep: MutableList<Interpreter>): Interpreter {
-        val bytes = context.assets.open(asset).use { it.readBytes() }
+    private fun load(asset: String, keep: MutableList<Interpreter>, staticInput: IntArray? = null): Interpreter {
+        var bytes = context.assets.open(asset).use { it.readBytes() }
+        if (staticInput != null) bytes = patchStaticInputShape(bytes, staticInput)
         val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
         buffer.put(bytes)
         buffer.rewind()
         // XNNPACK delegate overflowed tensor allocations on cronos (1.0.0);
         // plain CPU kernels are small enough for these models.
         val options = Interpreter.Options().setNumThreads(1).setUseXNNPACK(false)
-        return Interpreter(buffer, options).also { keep += it }
+        return Interpreter(buffer, options).also {
+            keep += it
+            Log.i(
+                "EcoOww",
+                asset + " in=" + it.getInputTensor(0).shape().contentToString() +
+                    " out=" + it.getOutputTensor(0).shape().contentToString(),
+            )
+        }
     }
 
     private fun checkShape(interpreter: Interpreter, input: Int? = null, output: Int) {
@@ -247,4 +261,50 @@ internal class OpenWakeWordDetector(
         return hit.getAndSet(-1) == epoch
     }
     fun close() { frames.cancel(); worker.cancel() }
+}
+
+/**
+ * Rewrite the first subgraph input tensor's shape and shape_signature in a
+ * TFLite flatbuffer to [dims], in place (same vector lengths). The official
+ * openWakeWord melspectrogram model ships a dynamic [-1,-1] input whose
+ * placeholder shape is [1,1]; the Android Interpreter constructor allocates
+ * tensors before resizeInput can fix it, and op preparation then overflows
+ * BytesRequired on 32-bit. Baking the streaming shape in first makes the
+ * constructor allocation compute the real intermediate sizes. Verified
+ * locally: patched model allocates without resize and produces output
+ * identical to the resize-then-allocate path.
+ */
+internal fun patchStaticInputShape(model: ByteArray, dims: IntArray): ByteArray {
+    val buf = ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN)
+    fun u16(pos: Int) = buf.getShort(pos).toInt() and 0xFFFF
+    fun i32(pos: Int) = buf.getInt(pos)
+    fun indirect(pos: Int) = pos + i32(pos)
+    fun fieldPos(table: Int, field: Int): Int {
+        val vtable = table - i32(table)
+        val entry = vtable + 4 + 2 * field
+        require(entry + 2 <= vtable + u16(vtable)) { "flatbuffer field $field absent" }
+        val off = u16(entry)
+        require(off != 0) { "flatbuffer field $field empty" }
+        return table + off
+    }
+    fun vectorElems(table: Int, field: Int): Pair<Int, Int> {
+        val vec = indirect(fieldPos(table, field))
+        return vec + 4 to i32(vec)
+    }
+    fun tableElem(table: Int, field: Int, index: Int): Int {
+        val (elems, len) = vectorElems(table, field)
+        require(index in 0 until len) { "flatbuffer vector index $index/$len" }
+        return indirect(elems + 4 * index)
+    }
+    val root = indirect(0)
+    val subgraph = tableElem(root, 2, 0)          // Model.subgraphs[0]
+    val (inputs, inputCount) = vectorElems(subgraph, 1) // SubGraph.inputs
+    require(inputCount >= 1) { "model has no inputs" }
+    val tensor = tableElem(subgraph, 0, i32(inputs))    // SubGraph.tensors[input]
+    for (field in intArrayOf(0, 7)) {             // Tensor.shape, shape_signature
+        val (elems, len) = vectorElems(tensor, field)
+        require(len == dims.size) { "input rank $len != ${dims.size}" }
+        dims.forEachIndexed { i, d -> buf.putInt(elems + 4 * i, d) }
+    }
+    return model
 }

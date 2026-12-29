@@ -156,3 +156,32 @@ class DeviceGuideSizeTest {
         org.junit.Assert.assertTrue("guide $bytes bytes", bytes < 2600)
     }
 }
+
+class StaticInputShapePatchTest {
+    // Minimal flatbuffer: Model{subgraphs:[SubGraph{tensors:[Tensor],inputs:[0]}]}
+    // with Tensor shape [1,1] and shape_signature [-1,-1], like the official
+    // melspectrogram model whose dynamic input overflowed the Android
+    // Interpreter constructor allocation on 32-bit (1.0.0/1.0.1).
+    @Test fun patchesShapeAndSignatureInPlace() {
+        val b = ByteArray(160)
+        fun putShort(pos: Int, v: Int) { b[pos] = v.toByte(); b[pos + 1] = (v shr 8).toByte() }
+        fun putInt(pos: Int, v: Int) { for (i in 0..3) b[pos + i] = (v shr (8 * i)).toByte() }
+        fun getInt(pos: Int): Int { var v = 0; for (i in 0..3) v = v or ((b[pos + i].toInt() and 0xFF) shl (8 * i)); return v }
+        putInt(0, 16)                       // root -> model table at 16
+        putShort(4, 10); putShort(6, 8); putShort(12, 4)   // model vtable, field2 off 4
+        putInt(16, 12); putInt(20, 12)      // model table, subgraphs vec at 32
+        putInt(32, 1); putInt(36, 12)       // subgraphs[0] -> table at 48
+        putShort(40, 8); putShort(42, 12); putShort(44, 4); putShort(46, 8)
+        putInt(48, 8); putInt(52, 12); putInt(56, 20)      // tensors vec 64, inputs vec 76
+        putInt(64, 1); putInt(68, 40)       // tensors[0] -> table at 108
+        putInt(76, 1); putInt(80, 0)        // inputs = [0]
+        putShort(84, 20); putShort(86, 12); putShort(88, 4); putShort(102, 8)
+        putInt(108, 24); putInt(112, 16); putInt(116, 28)  // shape vec 128, sig vec 144
+        putInt(128, 2); putInt(132, 1); putInt(136, 1)
+        putInt(144, 2); putInt(148, -1); putInt(152, -1)
+        val patched = patchStaticInputShape(b, intArrayOf(1, 1760))
+        assertEquals(1, getInt(132)); assertEquals(1760, getInt(136))
+        assertEquals(1, getInt(148)); assertEquals(1760, getInt(152))
+        assertTrue(patched === b)
+    }
+}
