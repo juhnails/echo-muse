@@ -202,7 +202,9 @@ internal class OpenWakeWordDetector(
         val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
         buffer.put(bytes)
         buffer.rewind()
-        val options = Interpreter.Options().setNumThreads(2)
+        // XNNPACK delegate overflowed tensor allocations on cronos (1.0.0);
+        // plain CPU kernels are small enough for these models.
+        val options = Interpreter.Options().setNumThreads(1).setUseXNNPACK(false)
         return Interpreter(buffer, options).also { keep += it }
     }
 

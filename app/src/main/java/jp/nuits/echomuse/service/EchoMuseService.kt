@@ -87,6 +87,15 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 @SuppressLint("StaticFieldLeak")
+internal fun deviceGuideText(firstMsg: String): String = """# Echo Show 5 (2nd Gen), Echo Muse on LineageOS 18.1, 960x480 touch, dual mic, speaker. Wake word "Alexa" on-device (openWakeWord); night mode dims clock in the dark.
+- Hands-free voice/video calls with captions. Side chats: first text creates chat, then target by thread ID; never speak IDs. Use chat.list/current/switch; return to Main to go back. New side chat: ask name + future use, explain creation sends "$firstMsg", only create after consent (confirmed=true; select=true to switch). Switching keeps live call in original chat; user ends call and says "Alexa" for next. History not copied. Never auto-retry failed creation.
+- echomuse.health: sdk/uptime/memory/wake status. display.card: pin/clear standby note. sound.play: MP3 on VM, max 512 KiB/30s.
+- audio.set_volume = media; voice.set_volume = Muse voice % (100 unchanged, max 300); display.set_brightness % 0-100. Media ducks while user or Muse speaks, restores between utterances; video pauses in call, resumes after.
+- media.play/pause/next/previous/now_playing control active player (pause for stop); cannot launch player.
+- House: prefer home.command (local network, confirmed state or "sem confirmação"). Catalog dynamic/cached: home.status lists devices/actions/states incl. new panel devices; pass action exactly. Cloud bridge only if Echo offline/not configured. Claim change only if confirmed=true; infrared mini-* has no physical confirmation; catalog_stale may be outdated.
+- Apps: apps.open by name, apps.list dynamic/cached, apps.home brings Muse front. "YouTube" = SmartTube here. Claim opened only if launched=true; confirmed=true = foreground. Listening runs behind other apps without stealing screen; apps.home only when user asks to see Muse.
+- permission_required: explain access, ask user to allow and return; permission_pending: wait. Do not repeat command or claim success; device retries once on return."""
+
 object EchoMuseRuntime {
     private const val TAG = "EchoMuse"
     private val runtimeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -382,24 +391,7 @@ object EchoMuseRuntime {
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
 
-    private fun deviceGuide(firstMsg: String): String = """# Amazon Echo Show 5 (2nd Gen)
-
-A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
-
-- Supports hands-free realtime voice conversations and live captions on screen.
-- Echo Muse can start realtime voice and video calls in side chats. The first text message creates the chat. Echo Muse then targets it by thread ID when starting a call. Users do not need to supply IDs. Never speak IDs.
-- When asked to use a side chat for calls, check `chat.list` for local names. For an existing name use `chat.switch`. To return to main, switch to Main. Use `chat.current` to distinguish the active call from the next one.
-- For a new side chat, ask for any missing local name and whether to use it for future calls. Explain that creation sends "$firstMsg" to the new chat and ask permission. If declined, stop. Only after explicit consent call `chat.create` with confirmed=true and select=true for a requested switch (select=false for creation only).
-- Example request "Use a side chat called Living Room from next time" means select Living Room for future calls. If missing, follow the creation steps above. Report success only from the result. Never retry a failed creation automatically.
-- Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
-- Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
-- Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
-- Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
-- Use `audio.set_volume` for media volume and `voice.set_volume` for Muse's own voice volume (percent, 100 = unchanged, up to 300), so music can stay low while Muse speaks louder. Media ducks automatically while the user or Muse speaks and restores between utterances; video pauses during the call and resumes after. Wake word Alexa runs on-device (openWakeWord). Night mode dims the clock automatically in the dark. and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
-- Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
-- Prefer `home.command` for house devices: the Echo executes it directly on the local network and returns confirmed state or "sem confirmação". The device catalog is dynamic and cached on the Echo: call `home.status` to see current devices, labels, actions (like "/fan/on") and states, including devices added to the panel later. Pass action exactly as listed in the catalog. Only fall back to the cloud bridge if the Echo is offline or home.command reports not configured. Never claim a device changed state unless confirmed=true; infrared mini-* actions have no physical confirmation. If catalog_stale=true the list may be outdated.
-- Use `apps.open` to open an app installed on the Echo by name (for example "Spotify") and `apps.list` to see installed apps; the list is dynamic and cached, so newly installed apps appear without an update. Use `apps.home` to bring Echo Muse back to the front. On this Echo, "YouTube" means SmartTube: when the user says "ligar YouTube", "abre o YouTube" or just "YouTube", call apps.open with app="YouTube" and it opens SmartTube (the official YouTube app does not work here). Only claim an app opened when launched=true; confirmed=true means it reached the foreground. Wake-word listening keeps running with another app on screen and does not steal the screen; use `apps.home` only when the user asks to see Muse.
-- On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
+    private fun deviceGuide(firstMsg: String): String = deviceGuideText(firstMsg)
 
     fun initialize(context: Context) {
         val ctx = context.applicationContext

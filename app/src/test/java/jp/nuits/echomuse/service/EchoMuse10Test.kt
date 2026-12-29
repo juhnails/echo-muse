@@ -147,3 +147,12 @@ class MicWatchdogTest {
         assertEquals(0, pcmPeak(ByteArray(0)))
     }
 }
+
+class DeviceGuideSizeTest {
+    @org.junit.Test fun guideFitsDeviceDescriptionLimit() {
+        // DeviceDescription limit is 4096 bytes total; keep guide well under
+        // it so command descriptions also fit (1.0.0 broke registration).
+        val bytes = deviceGuideText("Ola, sou a Echo Muse.").toByteArray(Charsets.UTF_8).size
+        org.junit.Assert.assertTrue("guide $bytes bytes", bytes < 2600)
+    }
+}
