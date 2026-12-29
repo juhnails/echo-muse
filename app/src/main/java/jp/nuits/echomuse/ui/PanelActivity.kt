@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -17,10 +18,10 @@ import jp.nuits.echomuse.service.HomePanel
 
 /**
  * Tela do painel da casa (rota echomuse://panel, acao panel.open).
- * Carrega a pagina do painel no endereco local ja configurado no aparelho
- * (preferencia home_panel; caminho em panel_path, padrao "/").
- * Navegacao restrita ao mesmo host local. Voltar = panel.close:
- * retorna para a tela inicial do avatar (MainActivity).
+ * panel_path "/echo-panel" = painel novo embutido (assets/panel.html,
+ * liquid glass + ceu vivo) com dados reais via ponte nativa HomePanel;
+ * qualquer outro caminho carrega a pagina no endereco local configurado
+ * (painel original). Voltar = panel.close: tela inicial do avatar.
  */
 class PanelActivity : Activity() {
     private var web: WebView? = null
@@ -28,7 +29,8 @@ class PanelActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val url = HomePanel.panelUrl(this)
+        val embedded = HomePanel.panelPath(this) == "/echo-panel"
+        val url = if (embedded) "file:///android_asset/panel.html" else HomePanel.panelUrl(this)
         val root = FrameLayout(this).apply { setBackgroundColor(0xFF0B1639.toInt()) }
         if (url == null) {
             root.addView(TextView(this).apply {
@@ -49,9 +51,23 @@ class PanelActivity : Activity() {
                         view: WebView?, request: WebResourceRequest?,
                     ): Boolean {
                         val target = request?.url ?: return true
+                        // Painel embutido: so a propria pagina local.
+                        if (embedded) return target.scheme != "file"
                         // So o host local do painel; nada de sair para a internet.
                         return target.host != allowedHost
                     }
+                }
+                if (embedded) {
+                    // Ponte nativa: status/comando reais do painel local,
+                    // validacao de catalogo igual ao controle por voz.
+                    addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun status(): String = HomePanel.status(this@PanelActivity).toString()
+
+                        @JavascriptInterface
+                        fun command(action: String): String =
+                            HomePanel.command(this@PanelActivity, action).toString()
+                    }, "EchoPanel")
                 }
                 loadUrl(url)
             }

@@ -2211,6 +2211,7 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_SET_DUCK = "jp.nuits.echomuse.ACTION_SET_DUCK"
         const val ACTION_SET_MEDIA_VOLUME = "jp.nuits.echomuse.ACTION_SET_MEDIA_VOLUME"
         const val ACTION_GET_CONTROLS = "jp.nuits.echomuse.ACTION_GET_CONTROLS"
+        const val ACTION_SET_PANEL_PATH = "jp.nuits.echomuse.ACTION_SET_PANEL_PATH"
 
         internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
             if (!intent.hasExtra("thread_id")) return start(null)
@@ -2304,7 +2305,16 @@ class AdminCommandReceiver : BroadcastReceiver() {
             }
             ACTION_GET_CONTROLS -> {
                 resultCode = 0
-                resultData = "OK: " + EchoMuseRuntime.hiddenControlsReport()
+                resultData = "OK: " + EchoMuseRuntime.hiddenControlsReport() +
+                    " panel_path=" + HomePanel.panelPath(context)
+            }
+            ACTION_SET_PANEL_PATH -> {
+                // "/echo-panel" = painel novo embutido; "/" = painel original.
+                val path = intent.getStringExtra("path") ?: "/"
+                val ok = HomePanel.setPanelPath(context, path)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: panel_path=" + HomePanel.panelPath(context)
+                    else "ERROR: path must start with / and contain no .. or ://"
             }
             "jp.nuits.echomuse.ACTION_PREVIEW_UI" -> {
                 val mode = intent.getStringExtra("mode") ?: "reset"

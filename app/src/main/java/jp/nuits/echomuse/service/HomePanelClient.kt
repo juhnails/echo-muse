@@ -112,13 +112,24 @@ internal object HomePanel {
         return true
     }
 
+    /** Configured panel path: "/" = original LAN panel, "/echo-panel" = embedded new panel. */
+    fun panelPath(ctx: Context): String {
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PANEL_PATH, "/") ?: "/"
+        return normalizePanelPath(raw) ?: "/"
+    }
+
+    fun setPanelPath(ctx: Context, raw: String): Boolean {
+        val path = normalizePanelPath(raw) ?: return false
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PANEL_PATH, path).apply()
+        return true
+    }
+
     /** URL of the Echo panel page on the configured private LAN host, or null. */
     fun panelUrl(ctx: Context): String? {
         val (host, port) = endpoint(ctx) ?: return null
-        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_PANEL_PATH, "/") ?: "/"
-        val path = normalizePanelPath(raw) ?: "/"
-        return "http://$host:$port$path"
+        return "http://$host:$port${panelPath(ctx)}"
     }
 
     internal fun normalizePanelPath(raw: String): String? {
