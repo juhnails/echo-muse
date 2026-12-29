@@ -1,6 +1,8 @@
 package jp.nuits.echomuse.service
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -141,6 +143,25 @@ internal class DeviceCommandHandler(
                         throw CommandFailure("invalid_params", "action must match /device/on or /device/off; call home.status for the live catalog")
                     }
                     HomePanel.command(ctx, action)
+                }
+            }
+            "panel.open", "panel.close" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val ctx = appContext() ?: throw CommandFailure("unavailable", "device unavailable")
+                if (name == "panel.open") {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("echomuse://panel"))
+                        .setPackage(ctx.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(intent)
+                    JSONObject().put("opened", true).put("route", "echomuse://panel")
+                        .put("configured", HomePanel.panelUrl(ctx) != null)
+                } else {
+                    val intent = Intent(ctx, jp.nuits.echomuse.ui.MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    ctx.startActivity(intent)
+                    JSONObject().put("closed", true).put("route", "home")
                 }
             }
             "apps.list", "apps.open", "apps.home" -> {

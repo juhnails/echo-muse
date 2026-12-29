@@ -148,7 +148,7 @@ internal class AudioCaptureLoop(
                             try {
                                 // Gained copy for the call: raw cronos audio is
                                 // ~-34 dBFS and the cloud misses commands.
-                                preRollBuffer.pushFrame(uplinkGain.apply(pcmBytes), nowElapsed)
+                                preRollBuffer.pushFrame(VoiceGain.apply(uplinkGain.apply(pcmBytes), _state.value.micGainPercent), nowElapsed)
                             } catch (_: WakeWordBacklogException) {
                                 onOverflow()
                                 continue
@@ -251,6 +251,12 @@ internal class AudioCaptureLoop(
                             val readTotal = pcmBytes.size / 2
                             ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
                                 .asShortBuffer().get(frameShorts, 0, readTotal)
+                            val micPct = curState.micGainPercent
+                            if (micPct != 100) {
+                                for (i in 0 until readTotal) {
+                                    frameShorts[i] = UplinkGain.softLimit(frameShorts[i].toInt() * micPct / 100)
+                                }
+                            }
                             // Mesmo ganho/AGC de sempre, tambem no
                             // openWakeWord (pedido explicito do Germano).
                             val level = if (word.isEmpty()) detectorLevel(frameShorts, readTotal, request?.gain ?: curState.wakeGain)

@@ -7,9 +7,10 @@ package jp.nuits.echomuse.service
  */
 object Ducking {
     /** Duck to ~10% of current, at least 1 step if anything is playing. */
-    fun duckedVolume(current: Int, musicActive: Boolean): Int? {
+    fun duckedVolume(current: Int, musicActive: Boolean, percent: Int = 10): Int? {
         if (!musicActive || current <= 0) return null
-        return maxOf(1, (current + 5) / 10).coerceAtMost(current)
+        val p = percent.coerceIn(0, 90)
+        return maxOf(if (p == 0) 0 else 1, (current * p + 50) / 100).coerceAtMost(current)
     }
 }
 

@@ -93,7 +93,7 @@ internal fun deviceGuideText(firstMsg: String): String = """# Echo Show 5 (2nd G
 - audio.set_volume = media; voice.set_volume = Muse voice % (100 unchanged, max 300); display.set_brightness % 0-100. Media ducks while user or Muse speaks, restores between utterances; video pauses in call, resumes after.
 - media.play/pause/next/previous/now_playing control active player (pause for stop); cannot launch player.
 - House: prefer home.command (local network, confirmed state or "sem confirmação"). Catalog dynamic/cached: home.status lists devices/actions/states incl. new panel devices; pass action exactly. Cloud bridge only if Echo offline/not configured. Claim change only if confirmed=true; infrared mini-* has no physical confirmation; catalog_stale may be outdated.
-- Apps: apps.open by name, apps.list dynamic/cached, apps.home brings Muse front. "YouTube" = SmartTube here. Claim opened only if launched=true; confirmed=true = foreground. Listening runs behind other apps without stealing screen; apps.home only when user asks to see Muse.
+- Panel: panel.open shows the house panel screen (\"abrir painel\"); panel.close returns to the avatar clock home.\n- Apps: apps.open by name, apps.list dynamic/cached, apps.home brings Muse front. "YouTube" = SmartTube here. Claim opened only if launched=true; confirmed=true = foreground. Listening runs behind other apps without stealing screen; apps.home only when user asks to see Muse.
 - permission_required: explain access, ask user to allow and return; permission_pending: wait. Do not repeat command or claim success; device retries once on return."""
 
 object EchoMuseRuntime {
@@ -187,6 +187,7 @@ object EchoMuseRuntime {
     private var returnToClockJob: Job? = null
 
     private fun startDucking() {
+        if (!_state.value.duckEnabled) return
         val ctx = appContext ?: return
         val audio = ctx.getSystemService(AudioManager::class.java) ?: return
         duckPolicy.forceRestore()
@@ -242,7 +243,7 @@ object EchoMuseRuntime {
             }
             if (duckSavedMusicVolume == null) {
                 val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val ducked = Ducking.duckedVolume(current, audio.isMusicActive)
+                val ducked = Ducking.duckedVolume(current, audio.isMusicActive, _state.value.duckPercent)
                 if (ducked != null && ducked < current) {
                     duckSavedMusicVolume = current
                     audio.setStreamVolume(AudioManager.STREAM_MUSIC, ducked, 0)
@@ -403,7 +404,18 @@ object EchoMuseRuntime {
                 _state.update { it.copy(wakeThreshold = threshold.coerceIn(5,300),
                     wakeWordEnabled = prefs.getBoolean("enabled", true), localWord = prefs.getString("word", "").orEmpty(),
                     wakeGain = prefs.getInt("gain", 1).coerceIn(1,4),
-                    owwThresholdMilli = prefs.getInt("oww_milli", OwwPipeline.DEFAULT_THRESHOLD_MILLI).coerceIn(50, 950)) }
+                    owwThresholdMilli = prefs.getInt("oww_milli", OwwPipeline.DEFAULT_THRESHOLD_MILLI).coerceIn(50, 950),
+                    micGainPercent = ctx.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)
+                        .getInt(HiddenControls.KEY_MIC_PERCENT, HiddenControls.DEFAULT_MIC_PERCENT)
+                        .coerceIn(HiddenControls.MIN_MIC_PERCENT, HiddenControls.MAX_MIC_PERCENT),
+                    duckEnabled = ctx.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean(HiddenControls.KEY_DUCK_ENABLED, true),
+                    duckPercent = ctx.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)
+                        .getInt(HiddenControls.KEY_DUCK_PERCENT, HiddenControls.DEFAULT_DUCK_PERCENT)
+                        .coerceIn(HiddenControls.MIN_DUCK_PERCENT, HiddenControls.MAX_DUCK_PERCENT),
+                    duckVoicePercent = ctx.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)
+                        .getInt(HiddenControls.KEY_DUCK_VOICE_PERCENT, HiddenControls.DEFAULT_DUCK_VOICE_PERCENT)
+                        .coerceIn(100, HiddenControls.MAX_DUCK_VOICE_PERCENT)) }
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
                 store = GadgetStateStore(dir)
@@ -662,6 +674,66 @@ object EchoMuseRuntime {
             ?.edit()?.putInt("oww_milli", milli)?.apply()
         _state.update { it.copy(owwThresholdMilli = milli) }
         return true
+    }
+
+    // Hidden ADB controls: persisted, applied live, logged. Not in UI.
+    fun setMicGainPercent(percent: Int): Boolean {
+        if (!HiddenControls.validMic(percent)) return false
+        appContext?.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)
+            ?.edit()?.putInt(HiddenControls.KEY_MIC_PERCENT, percent)?.apply()
+        _state.update { it.copy(micGainPercent = percent) }
+        Log.i(TAG, "Hidden control mic_gain_percent=$percent")
+        return true
+    }
+
+    fun setVoiceGainPercent(percent: Int): Boolean {
+        if (!HiddenControls.validVoice(percent)) return false
+        appContext?.getSharedPreferences(VoiceGain.PREFS, Context.MODE_PRIVATE)
+            ?.edit()?.putInt(VoiceGain.KEY_PERCENT, percent)?.apply()
+        Log.i(TAG, "Hidden control voice_gain_percent=$percent")
+        return true
+    }
+
+    fun setDuck(enabled: Boolean?, percent: Int?, voicePercent: Int?): Boolean {
+        if (percent != null && !HiddenControls.validDuck(percent)) return false
+        if (voicePercent != null && !HiddenControls.validDuckVoice(voicePercent)) return false
+        val prefs = appContext?.getSharedPreferences(HiddenControls.PREFS, Context.MODE_PRIVATE)?.edit()
+        if (enabled != null) prefs?.putBoolean(HiddenControls.KEY_DUCK_ENABLED, enabled)
+        if (percent != null) prefs?.putInt(HiddenControls.KEY_DUCK_PERCENT, percent)
+        if (voicePercent != null) prefs?.putInt(HiddenControls.KEY_DUCK_VOICE_PERCENT, voicePercent)
+        prefs?.apply()
+        _state.update { it.copy(
+            duckEnabled = enabled ?: it.duckEnabled,
+            duckPercent = percent ?: it.duckPercent,
+            duckVoicePercent = voicePercent ?: it.duckVoicePercent) }
+        if (enabled == false) stopDucking()
+        Log.i(TAG, "Hidden control duck enabled=${_state.value.duckEnabled} percent=${_state.value.duckPercent} voice_percent=${_state.value.duckVoicePercent}")
+        return true
+    }
+
+    fun setMediaVolumePercent(percent: Int): Int? {
+        if (!HiddenControls.validMedia(percent)) return null
+        val audio = appContext?.getSystemService(AudioManager::class.java) ?: return null
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val target = (max * percent + 50) / 100
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        duckSavedMusicVolume = null
+        Log.i(TAG, "Hidden control media_volume_percent=$percent step=$target/$max")
+        return target
+    }
+
+    fun hiddenControlsReport(): String {
+        val s = _state.value
+        val audio = appContext?.getSystemService(AudioManager::class.java)
+        val media = audio?.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val mediaMax = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val voice = appContext?.getSharedPreferences(VoiceGain.PREFS, Context.MODE_PRIVATE)
+            ?.getInt(VoiceGain.KEY_PERCENT, VoiceGain.DEFAULT_PERCENT)
+        return "oww_milli=${s.owwThresholdMilli} mic_gain_percent=${s.micGainPercent} " +
+            "voice_gain_percent=$voice duck_enabled=${s.duckEnabled} duck_percent=${s.duckPercent} " +
+            "duck_voice_percent=${s.duckVoicePercent} duck_active=${duckSavedMusicVolume != null} " +
+            "media_volume=$media/$mediaMax engine=${s.wakeEngine} mic_health=${s.micHealth} " +
+            "listening=${s.wakeListeningActive} last_score=${s.lastWakeScore}"
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
@@ -1172,7 +1244,7 @@ object EchoMuseRuntime {
                                 if (pcmPeak(pcm) >= 200) {
                                     lastVoicePcmMs = SystemClock.elapsedRealtime()
                                 }
-                                return createdTrack.writePcm(VoiceGain.apply(pcm, voicePercent))
+                                return createdTrack.writePcm(VoiceGain.apply(pcm, if (duckSavedMusicVolume != null) voicePercent * _state.value.duckVoicePercent / 100 else voicePercent))
                             }
                             override fun flushPcm(): Int = createdTrack.flushPcm()
                         }
@@ -1959,6 +2031,14 @@ object EchoMuseRuntime {
                 ),
             ) { params -> invokeGuarded("home.command", params) },
             Command(
+                name = "panel.open",
+                description = "Open the house panel screen on the Echo (route echomuse://panel). Use when the user asks to open/show the panel.",
+            ) { params -> invokeGuarded("panel.open", params) },
+            Command(
+                name = "panel.close",
+                description = "Close the house panel and return to the avatar clock home screen.",
+            ) { params -> invokeGuarded("panel.close", params) },
+            Command(
                 name = "apps.list",
                 description = "List launchable apps installed on the Echo (label and package). Dynamic and cached; newly installed apps appear without an Echo Muse update.",
             ) { params -> invokeGuarded("apps.list", params) },
@@ -2041,6 +2121,7 @@ class EchoMuseService : Service() {
             " engine=" + s.wakeEngine + " mic_health=" + s.micHealth + " mic_restarts=" + s.micRestarts +
             " night_auto=" + s.nightAutoActive + " oww_milli=" + s.owwThresholdMilli +
             " last_score=" + s.lastWakeScore)
+        writer.println("HiddenControls " + EchoMuseRuntime.hiddenControlsReport())
         CallDiagnostics.snapshot().forEach { writer.println(it) }
     }
 
@@ -2125,6 +2206,11 @@ class AdminCommandReceiver : BroadcastReceiver() {
         const val ACTION_TOGGLE_WAKEWORD = "jp.nuits.echomuse.ACTION_TOGGLE_WAKEWORD"
         const val ACTION_SET_HOME_PANEL = "jp.nuits.echomuse.ACTION_SET_HOME_PANEL"
         const val ACTION_SET_OWW_THRESHOLD = "jp.nuits.echomuse.ACTION_SET_OWW_THRESHOLD"
+        const val ACTION_SET_MIC_GAIN = "jp.nuits.echomuse.ACTION_SET_MIC_GAIN"
+        const val ACTION_SET_VOICE_GAIN = "jp.nuits.echomuse.ACTION_SET_VOICE_GAIN"
+        const val ACTION_SET_DUCK = "jp.nuits.echomuse.ACTION_SET_DUCK"
+        const val ACTION_SET_MEDIA_VOLUME = "jp.nuits.echomuse.ACTION_SET_MEDIA_VOLUME"
+        const val ACTION_GET_CONTROLS = "jp.nuits.echomuse.ACTION_GET_CONTROLS"
 
         internal fun startCall(intent: Intent, start: (String?) -> Boolean): Boolean {
             if (!intent.hasExtra("thread_id")) return start(null)
@@ -2188,6 +2274,37 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 resultCode = if (ok) 0 else 1
                 resultData = if (ok) "OK: oww_threshold_milli=$milli"
                     else "ERROR: milli must be 50..950"
+            }
+            ACTION_SET_MIC_GAIN -> {
+                val percent = intent.getIntExtra("percent", -1)
+                val ok = EchoMuseRuntime.setMicGainPercent(percent)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: mic_gain_percent=$percent" else "ERROR: percent must be 25..400"
+            }
+            ACTION_SET_VOICE_GAIN -> {
+                val percent = intent.getIntExtra("percent", -1)
+                val ok = EchoMuseRuntime.setVoiceGainPercent(percent)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: voice_gain_percent=$percent" else "ERROR: percent must be 0..300"
+            }
+            ACTION_SET_DUCK -> {
+                val enabled = if (intent.hasExtra("enabled")) intent.getBooleanExtra("enabled", true) else null
+                val percent = if (intent.hasExtra("percent")) intent.getIntExtra("percent", -1) else null
+                val voicePercent = if (intent.hasExtra("voice_percent")) intent.getIntExtra("voice_percent", -1) else null
+                val ok = EchoMuseRuntime.setDuck(enabled, percent, voicePercent)
+                resultCode = if (ok) 0 else 1
+                resultData = if (ok) "OK: " + EchoMuseRuntime.hiddenControlsReport()
+                    else "ERROR: percent must be 0..90, voice_percent 100..400"
+            }
+            ACTION_SET_MEDIA_VOLUME -> {
+                val percent = intent.getIntExtra("percent", -1)
+                val step = EchoMuseRuntime.setMediaVolumePercent(percent)
+                resultCode = if (step != null) 0 else 1
+                resultData = if (step != null) "OK: media_volume_percent=$percent step=$step" else "ERROR: percent must be 0..100"
+            }
+            ACTION_GET_CONTROLS -> {
+                resultCode = 0
+                resultData = "OK: " + EchoMuseRuntime.hiddenControlsReport()
             }
             "jp.nuits.echomuse.ACTION_PREVIEW_UI" -> {
                 val mode = intent.getStringExtra("mode") ?: "reset"

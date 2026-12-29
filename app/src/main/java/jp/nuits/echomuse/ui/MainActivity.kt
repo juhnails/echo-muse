@@ -740,8 +740,20 @@ class MainActivity : Activity() {
             maxLines = 1
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        panel.place(talk, 40, 372, 300, 74)
+        // Botao Painel (home_panel_button): rota echomuse://panel, acao panel.open.
+        val homePanelButton = label("Painel", 22, true).apply {
+            id = R.id.home_panel_button
+            contentDescription = "Painel"
+            setTextColor(Color.WHITE)
+            background = roundedBg(0x33FFFFFF, 37f, 0x55FFFFFF, 1)
+            setOnClickListener {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("echomuse://panel"))
+                    .setPackage(packageName))
+            }
+        }
+        panel.place(homePanelButton, 352, 372, 126, 74)
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand, homePanelButton))
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1504,7 +1516,7 @@ class MainActivity : Activity() {
         }
         if (talk.text != action) {
             talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
+            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 52
             talk.setPadding(inset, 0, inset, 0)
             talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
             talk.setTextColor(if (blocked) Color.WHITE else ink)

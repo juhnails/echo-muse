@@ -71,3 +71,13 @@ class HomePanelTest {
         assertEquals("hello world", HomePanel.decodeChunked("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"))
     }
 }
+
+class PanelPathTest {
+    @org.junit.Test fun panelPathNormalization() {
+        org.junit.Assert.assertEquals("/", HomePanel.normalizePanelPath(""))
+        org.junit.Assert.assertEquals("/echo", HomePanel.normalizePanelPath("/echo"))
+        org.junit.Assert.assertNull(HomePanel.normalizePanelPath("https://example.com"))
+        org.junit.Assert.assertNull(HomePanel.normalizePanelPath("/../etc"))
+        org.junit.Assert.assertNull(HomePanel.normalizePanelPath("echo"))
+    }
+}

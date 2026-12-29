@@ -72,6 +72,11 @@ data class EchoMuseUiState(
     val wakeEngine: String = "hey_muse",
     /** openWakeWord alexa threshold x1000 (default 500 = 0.5). */
     val owwThresholdMilli: Int = OwwPipeline.DEFAULT_THRESHOLD_MILLI,
+    /** Hidden ADB controls (not in UI). */
+    val micGainPercent: Int = HiddenControls.DEFAULT_MIC_PERCENT,
+    val duckEnabled: Boolean = true,
+    val duckPercent: Int = HiddenControls.DEFAULT_DUCK_PERCENT,
+    val duckVoicePercent: Int = HiddenControls.DEFAULT_DUCK_VOICE_PERCENT,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,

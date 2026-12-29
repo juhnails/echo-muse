@@ -27,6 +27,7 @@ internal object HomePanel {
     const val KEY_PORT = "port"
     const val KEY_CATALOG_CACHE = "catalog_cache"
     const val KEY_CATALOG_AT = "catalog_at_ms"
+    const val KEY_PANEL_PATH = "panel_path"
     /** Cache is fresh for this long; older triggers a background refresh. */
     const val CACHE_FRESH_MS = 3 * 60 * 1000L
 
@@ -109,6 +110,23 @@ internal object HomePanel {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_HOST, host).putInt(KEY_PORT, port).apply()
         return true
+    }
+
+    /** URL of the Echo panel page on the configured private LAN host, or null. */
+    fun panelUrl(ctx: Context): String? {
+        val (host, port) = endpoint(ctx) ?: return null
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PANEL_PATH, "/") ?: "/"
+        val path = normalizePanelPath(raw) ?: "/"
+        return "http://$host:$port$path"
+    }
+
+    internal fun normalizePanelPath(raw: String): String? {
+        val p = raw.trim()
+        if (p.isEmpty()) return "/"
+        if (!p.startsWith("/") || p.contains("..") || p.contains("://") ||
+            p.any { it.isWhitespace() }) return null
+        return p
     }
 
     private fun endpoint(ctx: Context): Pair<String, Int>? {
